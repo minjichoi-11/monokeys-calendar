@@ -58,7 +58,7 @@ const state = {
   hideMergeCommits: true,
   reviewBannerOpen: true,
   activeTab: 'calendar', // 'calendar' | 'fun'
-  growthChartMode: 'daily', // 'daily' | 'cumulative'
+  growthChartMode: 'cumulative', // 'cumulative' | 'daily'
   growthSeries: [],
   liveRefreshing: false,
   liveStatusMsg: '',
@@ -1219,17 +1219,17 @@ function renderFunBoard() {
           <div class="growth-mode-toggle" id="growthModeToggle">
             <button
               type="button"
-              class="growth-mode-btn ${state.growthChartMode === 'daily' ? 'active' : ''}"
-              data-mode="daily"
-            >
-              일별 추이
-            </button>
-            <button
-              type="button"
               class="growth-mode-btn ${state.growthChartMode === 'cumulative' ? 'active' : ''}"
               data-mode="cumulative"
             >
               누적 성장
+            </button>
+            <button
+              type="button"
+              class="growth-mode-btn ${state.growthChartMode === 'daily' ? 'active' : ''}"
+              data-mode="daily"
+            >
+              일별 추이
             </button>
           </div>
         </div>
