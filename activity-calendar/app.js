@@ -1006,6 +1006,19 @@ function renderGrowthSvg(series, mode) {
   `;
 }
 
+const PRESENTATION_DATE = '2026-12-23';
+
+function computeDdayLabel(todayKey, targetKey) {
+  const [ty, tm, td] = todayKey.split('-').map(Number);
+  const [gy, gm, gd] = targetKey.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const targetUtc = Date.UTC(gy, gm - 1, gd);
+  const diffDays = Math.round((targetUtc - todayUtc) / (24 * 60 * 60 * 1000));
+  if (diffDays > 0) return `D-${diffDays}`;
+  if (diffDays === 0) return 'D-Day';
+  return `D+${Math.abs(diffDays)}`;
+}
+
 function renderFunBoard() {
   const container = document.getElementById('funTabView');
   if (!container || !state.data) return;
@@ -1016,11 +1029,11 @@ function renderFunBoard() {
   const todayEvents = workEvents.filter((ev) => ev.date === todayKey);
   const todayCommits = todayEvents.filter((ev) => ev.type === 'commit');
 
-  // 1. Mini Awards (4)
+  // 1. Mini Awards (4 in 1 clean horizontal row)
   const earliestToday = [...todayCommits].sort((a, b) => a.timeKst.localeCompare(b.timeKst))[0];
   const earlyBird = earliestToday
-    ? { winner: earliestToday.author, desc: `오늘 ${earliestToday.timeKst} 첫 커밋` }
-    : { winner: '대기 중', desc: '오늘 첫 커밋을 올려보세요' };
+    ? { winner: earliestToday.author, desc: `오늘 ${earliestToday.timeKst}` }
+    : { winner: '대기 중', desc: '오늘 첫 커밋' };
 
   const isNightTime = (t) => {
     const h = Number((t || '12:00').split(':')[0]);
@@ -1035,9 +1048,9 @@ function renderFunBoard() {
   const nightOwl = latestNight
     ? {
         winner: latestNight.author,
-        desc: `${nightToday.length > 0 ? '오늘' : latestNight.date.slice(5)} ${latestNight.timeKst} 새벽 커밋`,
+        desc: `${nightToday.length > 0 ? '오늘' : latestNight.date.slice(5)} ${latestNight.timeKst}`,
       }
-    : { winner: '없음', desc: '최근 7일 새벽 커밋 없음' };
+    : { winner: '없음', desc: '새벽 기록 없음' };
 
   const fixToday = todayEvents.filter((ev) => ev.category === 'fix');
   const fixPool =
@@ -1052,9 +1065,9 @@ function renderFunBoard() {
   const bugHunter = topFixer
     ? {
         winner: topFixer[0],
-        desc: `${fixToday.length > 0 ? '오늘' : '최근 7일'} fix ${topFixer[1]}건`,
+        desc: `${fixToday.length > 0 ? '오늘' : '7일'} fix ${topFixer[1]}건`,
       }
-    : { winner: '없음', desc: '최근 버그 수정 기록 없음' };
+    : { winner: '없음', desc: 'fix 기록 없음' };
 
   const reviewStats = Array.isArray(state.data.recentReviewStats)
     ? state.data.recentReviewStats
@@ -1063,43 +1076,91 @@ function renderFunBoard() {
   const reviewFairy = topReviewer
     ? {
         winner: normalizeAuthor(topReviewer.reviewer),
-        desc: `최근 14일 PR 승인 ${topReviewer.count}회`,
+        desc: `승인 ${topReviewer.count}회`,
       }
-    : { winner: '집계 중', desc: '다음 자동 갱신 시 반영' };
+    : { winner: '집계 중', desc: '최근 14일' };
 
   const awardsHtml = `
-    <div class="fun-awards-grid">
-      <div class="award-card">
-        <div class="award-title">☀️ 얼리버드</div>
-        <div class="award-winner">${escapeHtml(earlyBird.winner)}</div>
-        <div class="award-desc">${escapeHtml(earlyBird.desc)}</div>
+    <div class="fun-awards-row">
+      <div class="award-card-compact">
+        <div class="award-compact-left">
+          <div class="award-title">☀️ 얼리버드</div>
+          <div class="award-winner">${escapeHtml(earlyBird.winner)}</div>
+        </div>
+        <div class="award-compact-right">${escapeHtml(earlyBird.desc)}</div>
       </div>
-      <div class="award-card">
-        <div class="award-title">🦉 올빼미</div>
-        <div class="award-winner">${escapeHtml(nightOwl.winner)}</div>
-        <div class="award-desc">${escapeHtml(nightOwl.desc)}</div>
+      <div class="award-card-compact">
+        <div class="award-compact-left">
+          <div class="award-title">🦉 올빼미</div>
+          <div class="award-winner">${escapeHtml(nightOwl.winner)}</div>
+        </div>
+        <div class="award-compact-right">${escapeHtml(nightOwl.desc)}</div>
       </div>
-      <div class="award-card">
-        <div class="award-title">🐛 버그 헌터</div>
-        <div class="award-winner">${escapeHtml(bugHunter.winner)}</div>
-        <div class="award-desc">${escapeHtml(bugHunter.desc)}</div>
+      <div class="award-card-compact">
+        <div class="award-compact-left">
+          <div class="award-title">🐛 버그 헌터</div>
+          <div class="award-winner">${escapeHtml(bugHunter.winner)}</div>
+        </div>
+        <div class="award-compact-right">${escapeHtml(bugHunter.desc)}</div>
       </div>
-      <div class="award-card">
-        <div class="award-title">🤝 리뷰 요정</div>
-        <div class="award-winner">${escapeHtml(reviewFairy.winner)}</div>
-        <div class="award-desc">${escapeHtml(reviewFairy.desc)}</div>
+      <div class="award-card-compact">
+        <div class="award-compact-left">
+          <div class="award-title">🤝 리뷰 요정</div>
+          <div class="award-winner">${escapeHtml(reviewFairy.winner)}</div>
+        </div>
+        <div class="award-compact-right">${escapeHtml(reviewFairy.desc)}</div>
       </div>
     </div>
   `;
 
-  // 2. Team Growth Graph
+  // 2. Team Growth Series + Highlights
   const series = buildGrowthSeries(workEvents);
   state.growthSeries = series;
   const totalCount = series.length > 0 ? series[series.length - 1].total : 0;
   const latestPoint = series.length > 0 ? series[series.length - 1] : null;
+  const peakPoint =
+    series.length > 0
+      ? [...series].sort((a, b) => b.daily - a.daily)[0]
+      : null;
+
+  const mergedPrs = state.data.events
+    .filter((ev) => ev.type === 'pr' && ev.prState === 'merged')
+    .sort((a, b) => new Date(b.mergedAt || b.timestamp) - new Date(a.mergedAt || a.timestamp));
+  const mergedFeCount = mergedPrs.filter((pr) => pr.repo === 'frontend').length;
+  const mergedBeCount = mergedPrs.filter((pr) => pr.repo === 'backend').length;
+  const recentMerged = mergedPrs.slice(0, 4);
+
+  const ddayLabel = computeDdayLabel(todayKey, PRESENTATION_DATE);
+
   const defaultHoverRight = latestPoint
     ? `커밋 ${latestPoint.commits}건 · PR ${latestPoint.prs}건 (당일 ${latestPoint.daily}건 / 누적 ${latestPoint.total}건)`
     : '기록 없음';
+
+  const mergedCardsHtml =
+    recentMerged.length > 0
+      ? recentMerged
+          .map((pr) => {
+            const repoBadge = pr.repo === 'frontend' ? 'badge-fe' : 'badge-be';
+            const mergedDateStr = pr.mergedDate
+              ? pr.mergedDate.slice(5).replace('-', '/')
+              : pr.date.slice(5).replace('-', '/');
+            return `
+              <a class="merged-card" href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer">
+                <div class="merged-card-main">
+                  <div class="merged-card-meta">
+                    <span class="badge ${repoBadge}">${escapeHtml(pr.repoShort)}</span>
+                    <span class="badge badge-merged">Merged</span>
+                    <span class="badge-sha">#${pr.number}</span>
+                  </div>
+                  <div class="merged-card-title" title="${escapeHtml(pr.title)}">${escapeHtml(pr.title)}</div>
+                  <div class="merged-card-sub">${escapeHtml(pr.author)} · ${escapeHtml(mergedDateStr)} 머지</div>
+                </div>
+                <span class="merged-card-link">보기 ↗</span>
+              </a>
+            `;
+          })
+          .join('')
+      : '<div class="empty-state">아직 머지된 PR이 없습니다.</div>';
 
   container.innerHTML = `
     <div class="fun-hero-card">
@@ -1116,41 +1177,83 @@ function renderFunBoard() {
       ${awardsHtml}
     </div>
 
-    <div class="growth-panel">
-      <div class="growth-header">
-        <div class="growth-title-group">
-          <h3 class="fun-panel-title">📈 우리 팀 성장 그래프</h3>
-          <span class="growth-total-pill">총 ${totalCount.toLocaleString()}건 · ${series.length}일 함께 기록</span>
+    <div class="fun-mid-grid">
+      <div class="highlight-panel">
+        <div class="fun-panel-header">
+          <h3 class="fun-panel-title">⭐ 우리 팀 하이라이트</h3>
+          <span class="fun-panel-sub">MONO / KEYS</span>
         </div>
-        <div class="growth-mode-toggle" id="growthModeToggle">
-          <button
-            type="button"
-            class="growth-mode-btn ${state.growthChartMode === 'daily' ? 'active' : ''}"
-            data-mode="daily"
-          >
-            일별 추이
-          </button>
-          <button
-            type="button"
-            class="growth-mode-btn ${state.growthChartMode === 'cumulative' ? 'active' : ''}"
-            data-mode="cumulative"
-          >
-            누적 성장
-          </button>
+
+        <div class="dday-card">
+          <div>
+            <div class="dday-label">🎯 프로젝트 발표까지</div>
+            <div class="dday-sub">${formatKoreanDate(PRESENTATION_DATE)}</div>
+          </div>
+          <div class="dday-value">${escapeHtml(ddayLabel)}</div>
+        </div>
+
+        <div class="highlight-item">
+          <div>
+            <div class="highlight-label">🔥 가장 불태웠던 날</div>
+            <div class="highlight-main">${peakPoint ? escapeHtml(formatKoreanDate(peakPoint.date)) : '-'}</div>
+            <div class="highlight-sub">${peakPoint ? `커밋 ${peakPoint.commits}건 · PR ${peakPoint.prs}건` : '기록 없음'}</div>
+          </div>
+          <span class="growth-total-pill">${peakPoint ? `${peakPoint.daily}건` : '-'}</span>
+        </div>
+
+        <div class="highlight-item">
+          <div>
+            <div class="highlight-label">🎉 총 머지 완료 PR</div>
+            <div class="highlight-sub">Frontend ${mergedFeCount}건 · Backend ${mergedBeCount}건</div>
+          </div>
+          <div class="highlight-num">${mergedPrs.length}건</div>
         </div>
       </div>
 
-      <div class="growth-chart-wrap" id="growthChartWrap">
-        <div id="growthFloatTip" class="growth-floating-tooltip hidden"></div>
-        ${renderGrowthSvg(series, state.growthChartMode)}
-      </div>
+      <div class="growth-panel">
+        <div class="growth-header">
+          <div class="growth-title-group">
+            <h3 class="fun-panel-title">📈 우리 팀 성장 그래프</h3>
+            <span class="growth-total-pill">총 ${totalCount.toLocaleString()}건 · ${series.length}일 함께 기록</span>
+          </div>
+          <div class="growth-mode-toggle" id="growthModeToggle">
+            <button
+              type="button"
+              class="growth-mode-btn ${state.growthChartMode === 'daily' ? 'active' : ''}"
+              data-mode="daily"
+            >
+              일별 추이
+            </button>
+            <button
+              type="button"
+              class="growth-mode-btn ${state.growthChartMode === 'cumulative' ? 'active' : ''}"
+              data-mode="cumulative"
+            >
+              누적 성장
+            </button>
+          </div>
+        </div>
 
-      <div class="growth-hover-bar">
-        <span id="growthHoverDate" class="growth-hover-date">
-          ${latestPoint ? `📅 ${escapeHtml(latestPoint.date)} (그래프에 마우스를 올려보세요)` : '데이터 없음'}
-        </span>
-        <span id="growthHoverDetail">${escapeHtml(defaultHoverRight)}</span>
+        <div class="growth-chart-wrap" id="growthChartWrap">
+          <div id="growthFloatTip" class="growth-floating-tooltip hidden"></div>
+          ${renderGrowthSvg(series, state.growthChartMode)}
+        </div>
+
+        <div class="growth-hover-bar">
+          <span id="growthHoverDate" class="growth-hover-date">
+            ${latestPoint ? `📅 ${escapeHtml(latestPoint.date)} (그래프에 마우스를 올려보세요)` : '데이터 없음'}
+          </span>
+          <span id="growthHoverDetail">${escapeHtml(defaultHoverRight)}</span>
+        </div>
       </div>
+    </div>
+
+    <div class="merged-panel">
+      <div class="fun-panel-header">
+        <h3 class="fun-panel-title">🎉 최근 머지된 PR</h3>
+        <span class="fun-panel-sub">최근 완료한 팀 작업 ${recentMerged.length}건</span>
+      </div>
+      <div class="merged-grid">${mergedCardsHtml}</div>
     </div>
   `;
 }

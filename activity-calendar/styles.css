@@ -1805,3 +1805,212 @@ body {
   font-weight: 700;
   color: var(--text);
 }
+
+/* Mid 2-column: Left Highlights (5fr) | Right Growth Graph (7fr) */
+.fun-mid-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 18px;
+  align-items: stretch;
+}
+
+.highlight-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dday-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--review-border);
+  background: var(--review-bg);
+}
+
+.dday-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--review-pill-text);
+}
+
+.dday-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.dday-value {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--review-pill-text);
+  flex-shrink: 0;
+}
+
+.highlight-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  flex: 1;
+}
+
+.highlight-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.highlight-main {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 3px;
+}
+
+.highlight-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.highlight-num {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+/* Bottom full-width: Recently Merged PRs */
+.merged-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.merged-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.merged-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.merged-card:hover {
+  border-color: var(--review-pill-text);
+  background: var(--surface);
+}
+
+.merged-card-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.merged-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+
+.merged-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-bottom: 4px;
+}
+
+.merged-card-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.merged-card-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--review-link);
+  flex-shrink: 0;
+}
+
+/* Compact 1-row award card polish */
+.fun-awards-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.award-card-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--review-row-border);
+  background: var(--review-row-bg);
+}
+
+.award-compact-left {
+  min-width: 0;
+}
+
+.award-compact-right {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: right;
+  flex-shrink: 0;
+}
+
+@media (max-width: 980px) {
+  .fun-mid-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .fun-awards-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .merged-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .fun-awards-row {
+    grid-template-columns: 1fr;
+  }
+}
