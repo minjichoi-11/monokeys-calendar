@@ -58,6 +58,8 @@ const state = {
   hideMergeCommits: true,
   reviewBannerOpen: true,
   activeTab: 'calendar', // 'calendar' | 'fun'
+  growthChartMode: 'daily', // 'daily' | 'cumulative'
+  growthSeries: [],
   liveRefreshing: false,
   liveStatusMsg: '',
   expandedPrIds: new Set(),
@@ -257,24 +259,18 @@ function renderMemberFilter() {
     </button>`,
   ];
 
-  const streaks = computeMemberStreaks(state.data.events);
-
   for (const m of state.data.members) {
     const count = countByAuthor.get(m.login) || 0;
     const color = getMemberColor(m.login);
     const active = state.memberFilter === m.login ? 'active' : '';
-    const streak = streaks.get(m.login) || 0;
     const avatarHtml = m.avatar
       ? `<img src="${escapeHtml(m.avatar)}" alt="" loading="lazy" />`
       : '';
-    const streakHtml =
-      streak >= 2 ? `<span class="streak-mini" title="${streak}일 연속 커밋">🔥${streak}</span>` : '';
     chips.push(
       `<button type="button" class="member-chip ${active}" data-member="${escapeHtml(m.login)}">
         <span class="dot" style="background:${color}"></span>
         ${avatarHtml}
         <span>${escapeHtml(m.login)}</span>
-        ${streakHtml}
         <span class="chip-count">${count}</span>
       </button>`
     );
@@ -863,98 +859,169 @@ function getWorkEventsForFun() {
   return state.data.events.filter((ev) => !(ev.type === 'commit' && ev.isMerge));
 }
 
-function renderFunBoard() {
-  const container = document.getElementById('funTabView');
-  const badgeEl = document.getElementById('tabLeaderBadge');
-  if (!container || !state.data) return;
-
-  const todayKey = getTodayKst();
-  const weekStartKey = getWeekStartKst(todayKey);
-  const sevenDaysAgoKey = shiftDateKey(todayKey, -6);
-  const workEvents = getWorkEventsForFun();
-
-  // 1. Today's ranking
-  const todayEvents = workEvents.filter((ev) => ev.date === todayKey);
-  const todayCountMap = new Map();
-  for (const ev of todayEvents) {
-    todayCountMap.set(ev.author, (todayCountMap.get(ev.author) || 0) + 1);
-  }
-  const todayRanking = [...todayCountMap.entries()]
-    .map(([author, count]) => ({ author, count }))
-    .sort((a, b) => b.count - a.count);
-
-  if (badgeEl) {
-    if (todayRanking.length > 0) {
-      badgeEl.textContent = `👑 ${todayRanking[0].author} ${todayRanking[0].count}`;
-      badgeEl.classList.remove('hidden');
-    } else {
-      badgeEl.classList.add('hidden');
+function buildGrowthSeries(workEvents) {
+  const byDate = new Map();
+  for (const ev of workEvents) {
+    if (!byDate.has(ev.date)) {
+      byDate.set(ev.date, { date: ev.date, commits: 0, prs: 0 });
     }
+    const bucket = byDate.get(ev.date);
+    if (ev.type === 'commit') bucket.commits += 1;
+    if (ev.type === 'pr') bucket.prs += 1;
   }
 
-  // Hero text
-  let heroMainHtml = '';
-  if (todayRanking.length === 0) {
-    heroMainHtml = `
-      <div class="fun-hero-title-row">
-        <span class="fun-crown-pill">👑 오늘의 1등</span>
-        <span class="fun-leader-name">아직 오늘 기록이 없어요</span>
-        <span class="fun-gap-text">오늘 첫 커밋의 주인공이 되어보세요!</span>
-      </div>
-    `;
-  } else {
-    const first = todayRanking[0];
-    const second = todayRanking[1];
-    let gapText = '오늘 단독 선두 질주 중!';
-    if (second) {
-      const diff = first.count - second.count;
-      gapText =
-        diff === 0
-          ? `· ${escapeHtml(second.author)}님과 공동 1등!`
-          : `· 2등 ${escapeHtml(second.author)}(${second.count}건)와 ${diff}건 차이!`;
-    }
-    heroMainHtml = `
-      <div class="fun-hero-title-row">
-        <span class="fun-crown-pill">👑 오늘의 1등</span>
-        <span class="fun-leader-name">${escapeHtml(first.author)}</span>
-        <span class="fun-leader-count">${first.count}건</span>
-        <span class="fun-gap-text">${gapText}</span>
-      </div>
-    `;
+  const sortedDates = [...byDate.keys()].sort();
+  if (sortedDates.length === 0) return [];
+
+  let cumulative = 0;
+  return sortedDates.map((date) => {
+    const b = byDate.get(date);
+    const daily = b.commits + b.prs;
+    cumulative += daily;
+    return {
+      date,
+      shortDate: date.slice(5).replace('-', '/'),
+      commits: b.commits,
+      prs: b.prs,
+      daily,
+      total: cumulative,
+    };
+  });
+}
+
+function renderGrowthSvg(series, mode) {
+  if (series.length === 0) {
+    return '<div class="empty-state">아직 표시할 팀 활동 데이터가 없습니다.</div>';
   }
 
-  const medals = ['🥇', '🥈', '🥉'];
-  const podiumHtml = [0, 1, 2]
-    .map((idx) => {
-      const item = todayRanking[idx];
-      if (!item) {
-        return `<div class="podium-card">
-          <div class="podium-left">
-            <span class="podium-medal">${medals[idx]}</span>
-            <span class="podium-name" style="color:var(--text-muted)">도전자 대기 중</span>
-          </div>
-          <span class="podium-count">-</span>
-        </div>`;
-      }
-      return `<div class="podium-card ${idx === 0 ? 'first' : ''}">
-        <div class="podium-left">
-          <span class="podium-medal">${medals[idx]}</span>
-          <span class="podium-name">${escapeHtml(item.author)}</span>
-        </div>
-        <span class="podium-count">${item.count}건</span>
-      </div>`;
+  const w = 720;
+  const h = 210;
+  const padL = 42;
+  const padR = 18;
+  const padT = 26;
+  const padB = 30;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+
+  const maxVal =
+    mode === 'cumulative'
+      ? Math.max(1, ...series.map((d) => d.total))
+      : Math.max(1, ...series.map((d) => d.daily));
+  const yMax = Math.max(5, Math.ceil(maxVal / 5) * 5);
+
+  const grids = [0, 0.5, 1]
+    .map((ratio) => {
+      const y = padT + innerH * (1 - ratio);
+      const val = Math.round(yMax * ratio);
+      return `
+        <line class="growth-grid-line" x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" />
+        <text class="growth-axis-label" x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end">${val}</text>
+      `;
     })
     .join('');
 
-  // 2. Mini Awards (4)
-  // Early Bird: earliest commit today (or recent 7d fallback)
+  let content = '';
+  const n = series.length;
+  const slotW = innerW / Math.max(1, n);
+
+  if (mode === 'cumulative') {
+    const pts = series.map((d, i) => {
+      const x = n === 1 ? padL + innerW / 2 : padL + (i / (n - 1)) * innerW;
+      const y = padT + innerH * (1 - d.total / yMax);
+      return { x, y, i, d };
+    });
+    const linePath = pts
+      .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+      .join(' ');
+    const areaPath =
+      linePath +
+      ` L${pts[pts.length - 1].x.toFixed(1)},${padT + innerH} L${pts[0].x.toFixed(1)},${padT + innerH} Z`;
+    const dotsAndHits = pts
+      .map(
+        (p) => `
+          <circle class="growth-dot" data-dot-idx="${p.i}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" />
+          <rect
+            class="growth-hit"
+            data-hit-idx="${p.i}"
+            data-xpct="${((p.x / w) * 100).toFixed(2)}"
+            data-ypct="${((p.y / h) * 100).toFixed(2)}"
+            x="${(p.x - slotW / 2).toFixed(1)}"
+            y="${padT}"
+            width="${slotW.toFixed(1)}"
+            height="${innerH}"
+          />
+        `
+      )
+      .join('');
+    content = `
+      <path class="growth-area" d="${areaPath}" />
+      <path class="growth-line" d="${linePath}" />
+      ${dotsAndHits}
+    `;
+  } else {
+    const barW = Math.max(8, Math.min(34, slotW * 0.62));
+    content = series
+      .map((d, i) => {
+        const cx = padL + (i + 0.5) * slotW;
+        const x = cx - barW / 2;
+        const bh = Math.max(2, (d.daily / yMax) * innerH);
+        const y = padT + innerH - bh;
+        return `
+          <rect class="growth-bar" data-bar-idx="${i}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" />
+          <rect
+            class="growth-hit"
+            data-hit-idx="${i}"
+            data-xpct="${((cx / w) * 100).toFixed(2)}"
+            data-ypct="${((y / h) * 100).toFixed(2)}"
+            x="${(padL + i * slotW).toFixed(1)}"
+            y="${padT}"
+            width="${slotW.toFixed(1)}"
+            height="${innerH}"
+          />
+        `;
+      })
+      .join('');
+  }
+
+  const step = Math.max(1, Math.ceil(n / 7));
+  const xLabels = series
+    .map((d, i) => {
+      if (i !== 0 && i !== n - 1 && i % step !== 0) return '';
+      const x =
+        mode === 'cumulative'
+          ? n === 1
+            ? padL + innerW / 2
+            : padL + (i / (n - 1)) * innerW
+          : padL + (i + 0.5) * slotW;
+      return `<text class="growth-axis-label" x="${x.toFixed(1)}" y="${h - 8}" text-anchor="middle">${escapeHtml(d.shortDate)}</text>`;
+    })
+    .join('');
+
+  return `
+    <svg viewBox="0 0 ${w} ${h}" class="growth-svg" id="growthSvg" role="img" aria-label="우리 팀 성장 그래프">
+      ${grids}
+      ${content}
+      ${xLabels}
+    </svg>
+  `;
+}
+
+function renderFunBoard() {
+  const container = document.getElementById('funTabView');
+  if (!container || !state.data) return;
+
+  const todayKey = getTodayKst();
+  const sevenDaysAgoKey = shiftDateKey(todayKey, -6);
+  const workEvents = getWorkEventsForFun();
+  const todayEvents = workEvents.filter((ev) => ev.date === todayKey);
   const todayCommits = todayEvents.filter((ev) => ev.type === 'commit');
+
+  // 1. Mini Awards (4)
   const earliestToday = [...todayCommits].sort((a, b) => a.timeKst.localeCompare(b.timeKst))[0];
   const earlyBird = earliestToday
     ? { winner: earliestToday.author, desc: `오늘 ${earliestToday.timeKst} 첫 커밋` }
     : { winner: '대기 중', desc: '오늘 첫 커밋을 올려보세요' };
 
-  // Night Owl: 00:00~05:59 latest commit (today first, else recent 7d)
   const isNightTime = (t) => {
     const h = Number((t || '12:00').split(':')[0]);
     return h >= 0 && h < 6;
@@ -972,7 +1039,6 @@ function renderFunBoard() {
       }
     : { winner: '없음', desc: '최근 7일 새벽 커밋 없음' };
 
-  // Bug Hunter: most `fix` events today (else recent 7d)
   const fixToday = todayEvents.filter((ev) => ev.category === 'fix');
   const fixPool =
     fixToday.length > 0
@@ -990,7 +1056,6 @@ function renderFunBoard() {
       }
     : { winner: '없음', desc: '최근 버그 수정 기록 없음' };
 
-  // Review Fairy: top approver in recent 14 days
   const reviewStats = Array.isArray(state.data.recentReviewStats)
     ? state.data.recentReviewStats
     : [];
@@ -1027,102 +1092,107 @@ function renderFunBoard() {
     </div>
   `;
 
-  // 3. Weekly ranking (Mon~Sun)
-  const weeklyEvents = workEvents.filter((ev) => ev.date >= weekStartKey && ev.date <= todayKey);
-  const weeklyCountMap = new Map();
-  for (const m of state.data.members) {
-    weeklyCountMap.set(m.login, 0);
-  }
-  for (const ev of weeklyEvents) {
-    weeklyCountMap.set(ev.author, (weeklyCountMap.get(ev.author) || 0) + 1);
-  }
-  const weeklyRanking = [...weeklyCountMap.entries()]
-    .map(([author, count]) => ({ author, count }))
-    .sort((a, b) => b.count - a.count);
-  const maxWeekly = Math.max(1, ...weeklyRanking.map((w) => w.count));
-
-  const weeklyHtml = weeklyRanking
-    .map((item, idx) => {
-      const pct = Math.round((item.count / maxWeekly) * 100);
-      const color = getMemberColor(item.author);
-      return `
-        <div class="weekly-row">
-          <div class="weekly-row-top">
-            <span class="weekly-member">
-              <span>${idx + 1}.</span>
-              <span class="dot" style="background:${color}"></span>
-              <span>${escapeHtml(item.author)}</span>
-            </span>
-            <span class="weekly-count">${item.count}건</span>
-          </div>
-          <div class="weekly-bar-track">
-            <div class="weekly-bar-fill" style="width:${pct}%;background:${color}"></div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  // 4. Member Streaks
-  const streaks = computeMemberStreaks(state.data.events);
-  const streakList = state.data.members
-    .map((m) => ({
-      login: m.login,
-      avatar: m.avatar,
-      streak: streaks.get(m.login) || 0,
-    }))
-    .sort((a, b) => b.streak - a.streak);
-
-  const streakHtml = streakList
-    .map((m) => {
-      const color = getMemberColor(m.login);
-      const avatarHtml = m.avatar ? `<img src="${escapeHtml(m.avatar)}" alt="" loading="lazy" />` : '';
-      return `
-        <div class="streak-row">
-          <div class="streak-left">
-            <span class="dot" style="background:${color}"></span>
-            ${avatarHtml}
-            <span class="streak-name">${escapeHtml(m.login)}</span>
-          </div>
-          <span class="streak-badge ${m.streak === 0 ? 'zero' : ''}">
-            ${m.streak > 0 ? `🔥 ${m.streak}일 연속` : '휴식 중'}
-          </span>
-        </div>
-      `;
-    })
-    .join('');
+  // 2. Team Growth Graph
+  const series = buildGrowthSeries(workEvents);
+  state.growthSeries = series;
+  const totalCount = series.length > 0 ? series[series.length - 1].total : 0;
+  const latestPoint = series.length > 0 ? series[series.length - 1] : null;
+  const defaultHoverRight = latestPoint
+    ? `커밋 ${latestPoint.commits}건 · PR ${latestPoint.prs}건 (당일 ${latestPoint.daily}건 / 누적 ${latestPoint.total}건)`
+    : '기록 없음';
 
   container.innerHTML = `
     <div class="fun-hero-card">
       <div class="fun-hero-top">
-        ${heroMainHtml}
+        <div class="fun-hero-title-row">
+          <span class="fun-crown-pill">✨ 오늘의 미니 어워드</span>
+          <span class="fun-gap-text">오늘의 작은 기록을 함께 축하해요</span>
+        </div>
         <button type="button" class="fun-refresh-btn" id="liveRefreshBtn" ${state.liveRefreshing ? 'disabled' : ''}>
           ${state.liveRefreshing ? '⏳ 불러오는 중...' : '🔄 실시간 갱신'}
         </button>
       </div>
       ${state.liveStatusMsg ? `<div class="fun-live-msg">${escapeHtml(state.liveStatusMsg)}</div>` : ''}
-      <div class="fun-podium">${podiumHtml}</div>
       ${awardsHtml}
     </div>
 
-    <div class="fun-bottom-grid">
-      <div class="fun-panel">
-        <div class="fun-panel-header">
-          <h3 class="fun-panel-title">🏆 이번 주 랭킹</h3>
-          <span class="fun-panel-sub">${weekStartKey.slice(5)} ~ ${todayKey.slice(5)} (월~오늘)</span>
+    <div class="growth-panel">
+      <div class="growth-header">
+        <div class="growth-title-group">
+          <h3 class="fun-panel-title">📈 우리 팀 성장 그래프</h3>
+          <span class="growth-total-pill">총 ${totalCount.toLocaleString()}건 · ${series.length}일 함께 기록</span>
         </div>
-        <div class="weekly-list">${weeklyHtml}</div>
+        <div class="growth-mode-toggle" id="growthModeToggle">
+          <button
+            type="button"
+            class="growth-mode-btn ${state.growthChartMode === 'daily' ? 'active' : ''}"
+            data-mode="daily"
+          >
+            일별 추이
+          </button>
+          <button
+            type="button"
+            class="growth-mode-btn ${state.growthChartMode === 'cumulative' ? 'active' : ''}"
+            data-mode="cumulative"
+          >
+            누적 성장
+          </button>
+        </div>
       </div>
 
-      <div class="fun-panel">
-        <div class="fun-panel-header">
-          <h3 class="fun-panel-title">🔥 연속 커밋 스트릭</h3>
-          <span class="fun-panel-sub">오늘·어제 기준 연속 활동일</span>
-        </div>
-        <div class="streak-list">${streakHtml}</div>
+      <div class="growth-chart-wrap" id="growthChartWrap">
+        <div id="growthFloatTip" class="growth-floating-tooltip hidden"></div>
+        ${renderGrowthSvg(series, state.growthChartMode)}
+      </div>
+
+      <div class="growth-hover-bar">
+        <span id="growthHoverDate" class="growth-hover-date">
+          ${latestPoint ? `📅 ${escapeHtml(latestPoint.date)} (그래프에 마우스를 올려보세요)` : '데이터 없음'}
+        </span>
+        <span id="growthHoverDetail">${escapeHtml(defaultHoverRight)}</span>
       </div>
     </div>
   `;
+}
+
+function updateGrowthHover(hitEl) {
+  const idx = Number(hitEl.dataset.hitIdx);
+  const point = state.growthSeries[idx];
+  if (!point) return;
+
+  const tip = document.getElementById('growthFloatTip');
+  if (tip) {
+    const xPct = Number(hitEl.dataset.xpct);
+    const yPct = Number(hitEl.dataset.ypct);
+    tip.textContent =
+      state.growthChartMode === 'daily'
+        ? `${point.shortDate} · 커밋 ${point.commits}건 · PR ${point.prs}건`
+        : `${point.shortDate} · 누적 ${point.total}건 (커밋 ${point.commits} · PR ${point.prs})`;
+    tip.style.left = `${Math.min(84, Math.max(16, xPct))}%`;
+    tip.style.top = `${Math.max(22, yPct - 4)}%`;
+    tip.classList.remove('hidden');
+  }
+
+  const dateEl = document.getElementById('growthHoverDate');
+  const detailEl = document.getElementById('growthHoverDetail');
+  if (dateEl) dateEl.textContent = `📅 ${formatKoreanDate(point.date)}`;
+  if (detailEl) {
+    detailEl.textContent = `커밋 ${point.commits}건 · PR ${point.prs}건 (당일 ${point.daily}건 / 누적 ${point.total}건)`;
+  }
+
+  document.querySelectorAll('#growthSvg .growth-bar').forEach((el) => {
+    el.classList.toggle('active', Number(el.dataset.barIdx) === idx);
+  });
+  document.querySelectorAll('#growthSvg .growth-dot').forEach((el) => {
+    el.classList.toggle('active', Number(el.dataset.dotIdx) === idx);
+  });
+}
+
+function clearGrowthHover() {
+  const tip = document.getElementById('growthFloatTip');
+  if (tip) tip.classList.add('hidden');
+  document.querySelectorAll('#growthSvg .growth-bar').forEach((el) => el.classList.remove('active'));
+  document.querySelectorAll('#growthSvg .growth-dot').forEach((el) => el.classList.remove('active'));
 }
 
 async function refreshTodayLive() {
@@ -1332,10 +1402,36 @@ function bindEvents() {
     syncActiveTab();
   });
 
-  document.getElementById('funTabView').addEventListener('click', (e) => {
-    const btn = e.target.closest('#liveRefreshBtn');
-    if (!btn) return;
-    refreshTodayLive();
+  const funTabEl = document.getElementById('funTabView');
+  funTabEl.addEventListener('click', (e) => {
+    const refreshBtn = e.target.closest('#liveRefreshBtn');
+    if (refreshBtn) {
+      refreshTodayLive();
+      return;
+    }
+    const modeBtn = e.target.closest('.growth-mode-btn');
+    if (modeBtn) {
+      state.growthChartMode = modeBtn.dataset.mode;
+      renderFunBoard();
+      return;
+    }
+    const hitEl = e.target.closest('.growth-hit');
+    if (hitEl) {
+      updateGrowthHover(hitEl);
+    }
+  });
+
+  funTabEl.addEventListener('mouseover', (e) => {
+    const hitEl = e.target.closest('.growth-hit');
+    if (hitEl) {
+      updateGrowthHover(hitEl);
+    }
+  });
+
+  funTabEl.addEventListener('mouseout', (e) => {
+    if (e.target.closest('.growth-hit') && !e.relatedTarget?.closest?.('.growth-hit')) {
+      clearGrowthHover();
+    }
   });
 
   document.getElementById('reviewBanner').addEventListener('click', (e) => {
