@@ -4,13 +4,31 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MONO / KEYS 팀 GitHub 활동 캘린더</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('monokeys-theme');
+          if (saved === 'dark') document.documentElement.dataset.theme = 'dark';
+        } catch (e) {}
+      })();
+    </script>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div class="app">
       <header class="header">
         <div class="header-left">
-          <div class="brand">MONO / KEYS</div>
+          <div class="brand-row">
+            <div class="brand">MONO / KEYS</div>
+            <button
+              type="button"
+              id="themeToggleBtn"
+              class="theme-toggle-btn"
+              aria-label="테마 전환"
+            >
+              ☾ 다크
+            </button>
+          </div>
           <h1 class="title">팀 GitHub 활동 캘린더</h1>
         </div>
         <div class="header-right">

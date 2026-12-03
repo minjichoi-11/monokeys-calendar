@@ -886,7 +886,34 @@ function bindEvents() {
   });
 }
 
+function initTheme() {
+  const btn = document.getElementById('themeToggleBtn');
+  if (!btn) return;
+
+  function syncButton() {
+    const isDark = document.documentElement.dataset.theme === 'dark';
+    btn.textContent = isDark ? '☀ 라이트' : '☾ 다크';
+    btn.setAttribute('aria-pressed', String(isDark));
+  }
+
+  syncButton();
+
+  btn.addEventListener('click', () => {
+    const nextDark = document.documentElement.dataset.theme !== 'dark';
+    if (nextDark) {
+      document.documentElement.dataset.theme = 'dark';
+    } else {
+      delete document.documentElement.dataset.theme;
+    }
+    try {
+      localStorage.setItem('monokeys-theme', nextDark ? 'dark' : 'light');
+    } catch {}
+    syncButton();
+  });
+}
+
 async function init() {
+  initTheme();
   bindEvents();
   try {
     const res = await fetch('./data.json', { cache: 'no-store' });

@@ -8,6 +8,7 @@
   --text-secondary: #4b5563;
   --text-muted: #6b7280;
   --accent: #111827;
+  --accent-fg: #ffffff;
   --accent-soft: #eef2ff;
   --accent-border: #6366f1;
   --fe-bg: #eff6ff;
@@ -20,9 +21,46 @@
   --pr-open-text: #15803d;
   --pr-closed-bg: #f3f4f6;
   --pr-closed-text: #4b5563;
+  --other-month-bg: #fafafa;
+  --other-month-text: #9ca3af;
+  --pr-row-bg: #faf5ff;
+  --member-row-bg: rgba(17, 24, 39, 0.035);
+  --link-color: #4f46e5;
   --radius: 12px;
   --radius-sm: 8px;
   --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.05);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface-muted: #1c2128;
+  --border: #30363d;
+  --border-strong: #484f58;
+  --text: #e6edf3;
+  --text-secondary: #b1bac4;
+  --text-muted: #8b949e;
+  --accent: #e6edf3;
+  --accent-fg: #0d1117;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --accent-border: #818cf8;
+  --fe-bg: rgba(59, 130, 246, 0.18);
+  --fe-text: #93c5fd;
+  --be-bg: rgba(16, 185, 129, 0.18);
+  --be-text: #6ee7b7;
+  --pr-merged-bg: rgba(168, 85, 247, 0.2);
+  --pr-merged-text: #d8b4fe;
+  --pr-open-bg: rgba(34, 197, 94, 0.2);
+  --pr-open-text: #86efac;
+  --pr-closed-bg: rgba(139, 148, 158, 0.18);
+  --pr-closed-text: #b1bac4;
+  --other-month-bg: #10141a;
+  --other-month-text: #6e7681;
+  --pr-row-bg: rgba(168, 85, 247, 0.12);
+  --member-row-bg: rgba(255, 255, 255, 0.06);
+  --link-color: #a5b4fc;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 * {
@@ -61,12 +99,40 @@ body {
   margin-bottom: 20px;
 }
 
+.brand-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
 .brand {
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.12em;
   color: var(--text-muted);
-  margin-bottom: 4px;
+}
+
+.theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.5;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.theme-toggle-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--surface-muted);
 }
 
 .title {
@@ -266,7 +332,7 @@ body {
 .member-chip.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
 }
 
 .cat-chip .dot,
@@ -420,8 +486,8 @@ body {
 }
 
 .day-cell.other-month {
-  background: #fafafa;
-  color: #9ca3af;
+  background: var(--other-month-bg);
+  color: var(--other-month-text);
 }
 
 .day-cell.selected {
@@ -456,12 +522,12 @@ body {
 }
 
 .day-cell.other-month .day-num {
-  color: #9ca3af;
+  color: var(--other-month-text);
 }
 
 .day-cell.today .day-num {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
 }
 
 .day-total-pill {
@@ -496,7 +562,7 @@ body {
 }
 
 .day-title-row.is-pr {
-  background: #faf5ff;
+  background: var(--pr-row-bg);
 }
 
 .day-title-cat {
@@ -508,6 +574,15 @@ body {
   background: var(--cat-bg, #f3f4f6);
   flex-shrink: 0;
   line-height: 1.45;
+}
+
+[data-theme='dark'] .day-title-cat {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+[data-theme='dark'] .badge-cat {
+  filter: brightness(0.92) saturate(1.1);
 }
 
 .day-title-text {
@@ -534,7 +609,7 @@ body {
   font-size: 11.5px;
   padding: 2px 5px;
   border-radius: 5px;
-  background: rgba(17, 24, 39, 0.035);
+  background: var(--member-row-bg);
   overflow: hidden;
 }
 
@@ -658,12 +733,12 @@ body {
 .detail-repo-btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
 }
 
 .detail-repo-btn.active .detail-repo-count {
-  background: rgba(255, 255, 255, 0.2);
-  color: #ffffff;
+  background: rgba(128, 128, 128, 0.25);
+  color: var(--accent-fg);
 }
 
 .detail-repo-count {
@@ -811,7 +886,7 @@ body {
 }
 
 .pr-github-link {
-  color: #4f46e5;
+  color: var(--link-color);
   text-decoration: none;
   font-weight: 600;
   font-size: 11.5px;
