@@ -12,7 +12,7 @@
         } catch (e) {}
       })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=4" />
+    <link rel="stylesheet" href="./styles.css?v=5" />
   </head>
   <body>
     <div class="app">
@@ -37,6 +37,17 @@
         </div>
       </header>
 
+      <nav class="page-tabs" id="pageTabs" aria-label="화면 전환">
+        <button type="button" class="page-tab active" data-tab="calendar">
+          <span>📅 활동 캘린더</span>
+        </button>
+        <button type="button" class="page-tab" data-tab="fun">
+          <span>🏆 오늘의 보드</span>
+          <span id="tabLeaderBadge" class="tab-leader-badge hidden"></span>
+        </button>
+      </nav>
+
+      <div id="calendarTabView">
       <section class="stats-row" aria-label="월간 요약">
         <div class="stat-card">
           <div class="stat-label">선택 월 커밋</div>
@@ -166,8 +177,11 @@
           <div id="detailList" class="detail-list"></div>
         </aside>
       </main>
+      </div>
+
+      <section id="funTabView" class="fun-view hidden" aria-label="오늘의 보드"></section>
     </div>
 
-    <script src="./app.js?v=4"></script>
+    <script src="./app.js?v=5"></script>
   </body>
 </html>

@@ -57,6 +57,9 @@ const state = {
   memberFilter: 'all',
   hideMergeCommits: true,
   reviewBannerOpen: true,
+  activeTab: 'calendar', // 'calendar' | 'fun'
+  liveRefreshing: false,
+  liveStatusMsg: '',
   expandedPrIds: new Set(),
   prCommitsCache: new Map(),
   prCommitsLoading: new Set(),
@@ -254,18 +257,24 @@ function renderMemberFilter() {
     </button>`,
   ];
 
+  const streaks = computeMemberStreaks(state.data.events);
+
   for (const m of state.data.members) {
     const count = countByAuthor.get(m.login) || 0;
     const color = getMemberColor(m.login);
     const active = state.memberFilter === m.login ? 'active' : '';
+    const streak = streaks.get(m.login) || 0;
     const avatarHtml = m.avatar
       ? `<img src="${escapeHtml(m.avatar)}" alt="" loading="lazy" />`
       : '';
+    const streakHtml =
+      streak >= 2 ? `<span class="streak-mini" title="${streak}일 연속 커밋">🔥${streak}</span>` : '';
     chips.push(
       `<button type="button" class="member-chip ${active}" data-member="${escapeHtml(m.login)}">
         <span class="dot" style="background:${color}"></span>
         ${avatarHtml}
         <span>${escapeHtml(m.login)}</span>
+        ${streakHtml}
         <span class="chip-count">${count}</span>
       </button>`
     );
@@ -811,10 +820,422 @@ function renderReviewBanner() {
   `;
 }
 
+function shiftDateKey(dateKey, deltaDays) {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getWeekStartKst(todayKey) {
+  const [y, m, d] = todayKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const day = dt.getUTCDay(); // 0=Sun, 1=Mon, ...
+  const diffToMon = day === 0 ? -6 : 1 - day;
+  return shiftDateKey(todayKey, diffToMon);
+}
+
+function computeMemberStreaks(events) {
+  const todayKey = getTodayKst();
+  const yesterdayKey = shiftDateKey(todayKey, -1);
+  const datesByMember = new Map();
+
+  for (const ev of events) {
+    if (ev.type === 'commit' && ev.isMerge) continue;
+    if (!datesByMember.has(ev.author)) datesByMember.set(ev.author, new Set());
+    datesByMember.get(ev.author).add(ev.date);
+  }
+
+  const streaks = new Map();
+  for (const [author, dateSet] of datesByMember.entries()) {
+    let cursor = dateSet.has(todayKey) ? todayKey : dateSet.has(yesterdayKey) ? yesterdayKey : null;
+    let count = 0;
+    while (cursor && dateSet.has(cursor)) {
+      count += 1;
+      cursor = shiftDateKey(cursor, -1);
+    }
+    streaks.set(author, count);
+  }
+  return streaks;
+}
+
+function getWorkEventsForFun() {
+  if (!state.data) return [];
+  return state.data.events.filter((ev) => !(ev.type === 'commit' && ev.isMerge));
+}
+
+function renderFunBoard() {
+  const container = document.getElementById('funTabView');
+  const badgeEl = document.getElementById('tabLeaderBadge');
+  if (!container || !state.data) return;
+
+  const todayKey = getTodayKst();
+  const weekStartKey = getWeekStartKst(todayKey);
+  const sevenDaysAgoKey = shiftDateKey(todayKey, -6);
+  const workEvents = getWorkEventsForFun();
+
+  // 1. Today's ranking
+  const todayEvents = workEvents.filter((ev) => ev.date === todayKey);
+  const todayCountMap = new Map();
+  for (const ev of todayEvents) {
+    todayCountMap.set(ev.author, (todayCountMap.get(ev.author) || 0) + 1);
+  }
+  const todayRanking = [...todayCountMap.entries()]
+    .map(([author, count]) => ({ author, count }))
+    .sort((a, b) => b.count - a.count);
+
+  if (badgeEl) {
+    if (todayRanking.length > 0) {
+      badgeEl.textContent = `👑 ${todayRanking[0].author} ${todayRanking[0].count}`;
+      badgeEl.classList.remove('hidden');
+    } else {
+      badgeEl.classList.add('hidden');
+    }
+  }
+
+  // Hero text
+  let heroMainHtml = '';
+  if (todayRanking.length === 0) {
+    heroMainHtml = `
+      <div class="fun-hero-title-row">
+        <span class="fun-crown-pill">👑 오늘의 1등</span>
+        <span class="fun-leader-name">아직 오늘 기록이 없어요</span>
+        <span class="fun-gap-text">오늘 첫 커밋의 주인공이 되어보세요!</span>
+      </div>
+    `;
+  } else {
+    const first = todayRanking[0];
+    const second = todayRanking[1];
+    let gapText = '오늘 단독 선두 질주 중!';
+    if (second) {
+      const diff = first.count - second.count;
+      gapText =
+        diff === 0
+          ? `· ${escapeHtml(second.author)}님과 공동 1등!`
+          : `· 2등 ${escapeHtml(second.author)}(${second.count}건)와 ${diff}건 차이!`;
+    }
+    heroMainHtml = `
+      <div class="fun-hero-title-row">
+        <span class="fun-crown-pill">👑 오늘의 1등</span>
+        <span class="fun-leader-name">${escapeHtml(first.author)}</span>
+        <span class="fun-leader-count">${first.count}건</span>
+        <span class="fun-gap-text">${gapText}</span>
+      </div>
+    `;
+  }
+
+  const medals = ['🥇', '🥈', '🥉'];
+  const podiumHtml = [0, 1, 2]
+    .map((idx) => {
+      const item = todayRanking[idx];
+      if (!item) {
+        return `<div class="podium-card">
+          <div class="podium-left">
+            <span class="podium-medal">${medals[idx]}</span>
+            <span class="podium-name" style="color:var(--text-muted)">도전자 대기 중</span>
+          </div>
+          <span class="podium-count">-</span>
+        </div>`;
+      }
+      return `<div class="podium-card ${idx === 0 ? 'first' : ''}">
+        <div class="podium-left">
+          <span class="podium-medal">${medals[idx]}</span>
+          <span class="podium-name">${escapeHtml(item.author)}</span>
+        </div>
+        <span class="podium-count">${item.count}건</span>
+      </div>`;
+    })
+    .join('');
+
+  // 2. Mini Awards (4)
+  // Early Bird: earliest commit today (or recent 7d fallback)
+  const todayCommits = todayEvents.filter((ev) => ev.type === 'commit');
+  const earliestToday = [...todayCommits].sort((a, b) => a.timeKst.localeCompare(b.timeKst))[0];
+  const earlyBird = earliestToday
+    ? { winner: earliestToday.author, desc: `오늘 ${earliestToday.timeKst} 첫 커밋` }
+    : { winner: '대기 중', desc: '오늘 첫 커밋을 올려보세요' };
+
+  // Night Owl: 00:00~05:59 latest commit (today first, else recent 7d)
+  const isNightTime = (t) => {
+    const h = Number((t || '12:00').split(':')[0]);
+    return h >= 0 && h < 6;
+  };
+  const nightToday = todayCommits.filter((ev) => isNightTime(ev.timeKst));
+  const nightRecent = workEvents.filter(
+    (ev) => ev.type === 'commit' && ev.date >= sevenDaysAgoKey && isNightTime(ev.timeKst)
+  );
+  const nightPool = nightToday.length > 0 ? nightToday : nightRecent;
+  const latestNight = [...nightPool].sort((a, b) => b.timeKst.localeCompare(a.timeKst))[0];
+  const nightOwl = latestNight
+    ? {
+        winner: latestNight.author,
+        desc: `${nightToday.length > 0 ? '오늘' : latestNight.date.slice(5)} ${latestNight.timeKst} 새벽 커밋`,
+      }
+    : { winner: '없음', desc: '최근 7일 새벽 커밋 없음' };
+
+  // Bug Hunter: most `fix` events today (else recent 7d)
+  const fixToday = todayEvents.filter((ev) => ev.category === 'fix');
+  const fixPool =
+    fixToday.length > 0
+      ? fixToday
+      : workEvents.filter((ev) => ev.date >= sevenDaysAgoKey && ev.category === 'fix');
+  const fixCounts = new Map();
+  for (const ev of fixPool) {
+    fixCounts.set(ev.author, (fixCounts.get(ev.author) || 0) + 1);
+  }
+  const topFixer = [...fixCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+  const bugHunter = topFixer
+    ? {
+        winner: topFixer[0],
+        desc: `${fixToday.length > 0 ? '오늘' : '최근 7일'} fix ${topFixer[1]}건`,
+      }
+    : { winner: '없음', desc: '최근 버그 수정 기록 없음' };
+
+  // Review Fairy: top approver in recent 14 days
+  const reviewStats = Array.isArray(state.data.recentReviewStats)
+    ? state.data.recentReviewStats
+    : [];
+  const topReviewer = reviewStats[0];
+  const reviewFairy = topReviewer
+    ? {
+        winner: normalizeAuthor(topReviewer.reviewer),
+        desc: `최근 14일 PR 승인 ${topReviewer.count}회`,
+      }
+    : { winner: '집계 중', desc: '다음 자동 갱신 시 반영' };
+
+  const awardsHtml = `
+    <div class="fun-awards-grid">
+      <div class="award-card">
+        <div class="award-title">☀️ 얼리버드</div>
+        <div class="award-winner">${escapeHtml(earlyBird.winner)}</div>
+        <div class="award-desc">${escapeHtml(earlyBird.desc)}</div>
+      </div>
+      <div class="award-card">
+        <div class="award-title">🦉 올빼미</div>
+        <div class="award-winner">${escapeHtml(nightOwl.winner)}</div>
+        <div class="award-desc">${escapeHtml(nightOwl.desc)}</div>
+      </div>
+      <div class="award-card">
+        <div class="award-title">🐛 버그 헌터</div>
+        <div class="award-winner">${escapeHtml(bugHunter.winner)}</div>
+        <div class="award-desc">${escapeHtml(bugHunter.desc)}</div>
+      </div>
+      <div class="award-card">
+        <div class="award-title">🤝 리뷰 요정</div>
+        <div class="award-winner">${escapeHtml(reviewFairy.winner)}</div>
+        <div class="award-desc">${escapeHtml(reviewFairy.desc)}</div>
+      </div>
+    </div>
+  `;
+
+  // 3. Weekly ranking (Mon~Sun)
+  const weeklyEvents = workEvents.filter((ev) => ev.date >= weekStartKey && ev.date <= todayKey);
+  const weeklyCountMap = new Map();
+  for (const m of state.data.members) {
+    weeklyCountMap.set(m.login, 0);
+  }
+  for (const ev of weeklyEvents) {
+    weeklyCountMap.set(ev.author, (weeklyCountMap.get(ev.author) || 0) + 1);
+  }
+  const weeklyRanking = [...weeklyCountMap.entries()]
+    .map(([author, count]) => ({ author, count }))
+    .sort((a, b) => b.count - a.count);
+  const maxWeekly = Math.max(1, ...weeklyRanking.map((w) => w.count));
+
+  const weeklyHtml = weeklyRanking
+    .map((item, idx) => {
+      const pct = Math.round((item.count / maxWeekly) * 100);
+      const color = getMemberColor(item.author);
+      return `
+        <div class="weekly-row">
+          <div class="weekly-row-top">
+            <span class="weekly-member">
+              <span>${idx + 1}.</span>
+              <span class="dot" style="background:${color}"></span>
+              <span>${escapeHtml(item.author)}</span>
+            </span>
+            <span class="weekly-count">${item.count}건</span>
+          </div>
+          <div class="weekly-bar-track">
+            <div class="weekly-bar-fill" style="width:${pct}%;background:${color}"></div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  // 4. Member Streaks
+  const streaks = computeMemberStreaks(state.data.events);
+  const streakList = state.data.members
+    .map((m) => ({
+      login: m.login,
+      avatar: m.avatar,
+      streak: streaks.get(m.login) || 0,
+    }))
+    .sort((a, b) => b.streak - a.streak);
+
+  const streakHtml = streakList
+    .map((m) => {
+      const color = getMemberColor(m.login);
+      const avatarHtml = m.avatar ? `<img src="${escapeHtml(m.avatar)}" alt="" loading="lazy" />` : '';
+      return `
+        <div class="streak-row">
+          <div class="streak-left">
+            <span class="dot" style="background:${color}"></span>
+            ${avatarHtml}
+            <span class="streak-name">${escapeHtml(m.login)}</span>
+          </div>
+          <span class="streak-badge ${m.streak === 0 ? 'zero' : ''}">
+            ${m.streak > 0 ? `🔥 ${m.streak}일 연속` : '휴식 중'}
+          </span>
+        </div>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="fun-hero-card">
+      <div class="fun-hero-top">
+        ${heroMainHtml}
+        <button type="button" class="fun-refresh-btn" id="liveRefreshBtn" ${state.liveRefreshing ? 'disabled' : ''}>
+          ${state.liveRefreshing ? '⏳ 불러오는 중...' : '🔄 실시간 갱신'}
+        </button>
+      </div>
+      ${state.liveStatusMsg ? `<div class="fun-live-msg">${escapeHtml(state.liveStatusMsg)}</div>` : ''}
+      <div class="fun-podium">${podiumHtml}</div>
+      ${awardsHtml}
+    </div>
+
+    <div class="fun-bottom-grid">
+      <div class="fun-panel">
+        <div class="fun-panel-header">
+          <h3 class="fun-panel-title">🏆 이번 주 랭킹</h3>
+          <span class="fun-panel-sub">${weekStartKey.slice(5)} ~ ${todayKey.slice(5)} (월~오늘)</span>
+        </div>
+        <div class="weekly-list">${weeklyHtml}</div>
+      </div>
+
+      <div class="fun-panel">
+        <div class="fun-panel-header">
+          <h3 class="fun-panel-title">🔥 연속 커밋 스트릭</h3>
+          <span class="fun-panel-sub">오늘·어제 기준 연속 활동일</span>
+        </div>
+        <div class="streak-list">${streakHtml}</div>
+      </div>
+    </div>
+  `;
+}
+
+async function refreshTodayLive() {
+  if (state.liveRefreshing || !state.data) return;
+  state.liveRefreshing = true;
+  state.liveStatusMsg = 'GitHub에서 오늘 최신 커밋을 확인하는 중...';
+  renderFunBoard();
+
+  try {
+    const todayKey = getTodayKst();
+    // Today 00:00:00 KST in ISO (UTC-9h)
+    const sinceIso = new Date(`${todayKey}T00:00:00+09:00`).toISOString();
+    const existingIds = new Set(state.data.events.map((ev) => ev.id));
+
+    const kstDateFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Seoul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const kstTimeFmt = new Intl.DateTimeFormat('ko-KR', {
+      timeZone: 'Asia/Seoul',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+
+    let addedCount = 0;
+    const branches = ['main', 'develop'];
+
+    for (const repoMeta of state.data.repos) {
+      for (const branch of branches) {
+        const res = await fetch(
+          `https://api.github.com/repos/${repoMeta.fullName}/commits?sha=${branch}&since=${encodeURIComponent(sinceIso)}&per_page=100`,
+          { headers: { Accept: 'application/vnd.github+json' } }
+        );
+        if (!res.ok) {
+          if (res.status === 403) {
+            throw new Error('GitHub API 호출 한도 초과 (잠시 후 다시 시도해 주세요)');
+          }
+          continue;
+        }
+        const commits = await res.json();
+        for (const c of commits) {
+          if (!c?.sha) continue;
+          const id = `commit-${repoMeta.id}-${c.sha.slice(0, 7)}`;
+          if (existingIds.has(id)) continue;
+
+          const rawLogin = c.author?.login || c.commit?.author?.name || 'unknown';
+          const lower = rawLogin.toLowerCase();
+          if (lower.endsWith('[bot]') || lower.includes('copilot') || lower === 'dependabot') {
+            continue;
+          }
+          const ts = c.commit?.author?.date || c.commit?.committer?.date;
+          if (!ts) continue;
+          const title = (c.commit?.message || '').split('\n')[0].trim() || '(메시지 없음)';
+          const ev = {
+            id,
+            type: 'commit',
+            repo: repoMeta.id,
+            repoLabel: repoMeta.label,
+            repoShort: repoMeta.shortLabel,
+            author: normalizeAuthor(rawLogin),
+            authorName: c.commit?.author?.name || rawLogin,
+            avatar: c.author?.avatar_url || null,
+            date: kstDateFmt.format(new Date(ts)),
+            timeKst: kstTimeFmt.format(new Date(ts)),
+            timestamp: ts,
+            title,
+            sha: c.sha.slice(0, 7),
+            url: c.html_url,
+            isMerge: Array.isArray(c.parents) && c.parents.length > 1,
+            ...classifyTitle(title),
+          };
+          existingIds.add(id);
+          state.data.events.unshift(ev);
+          addedCount += 1;
+        }
+      }
+    }
+
+    state.data.events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    const nowTime = kstTimeFmt.format(new Date());
+    state.liveStatusMsg =
+      addedCount > 0
+        ? `✨ 방금 새 커밋 ${addedCount}건을 반영했습니다! (${nowTime} 기준)`
+        : `최신 상태입니다. 새로 추가된 커밋이 없습니다. (${nowTime} 기준)`;
+  } catch (err) {
+    state.liveStatusMsg = `갱신 실패: ${err.message}`;
+  } finally {
+    state.liveRefreshing = false;
+    renderAll();
+  }
+}
+
+function syncActiveTab() {
+  document.querySelectorAll('#pageTabs .page-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
+  });
+  document
+    .getElementById('calendarTabView')
+    .classList.toggle('hidden', state.activeTab !== 'calendar');
+  document
+    .getElementById('funTabView')
+    .classList.toggle('hidden', state.activeTab !== 'fun');
+}
+
 function renderAll() {
   const filteredEvents = getFilteredEvents();
   const eventsByDate = groupEventsByDate(filteredEvents);
+  syncActiveTab();
   renderReviewBanner();
+  renderFunBoard();
   renderCategoryFilter();
   renderMemberFilter();
   renderStats(filteredEvents);
@@ -902,6 +1323,19 @@ function bindEvents() {
     if (!chip) return;
     state.categoryFilter = chip.dataset.category;
     renderAll();
+  });
+
+  document.getElementById('pageTabs').addEventListener('click', (e) => {
+    const tabBtn = e.target.closest('.page-tab');
+    if (!tabBtn) return;
+    state.activeTab = tabBtn.dataset.tab;
+    syncActiveTab();
+  });
+
+  document.getElementById('funTabView').addEventListener('click', (e) => {
+    const btn = e.target.closest('#liveRefreshBtn');
+    if (!btn) return;
+    refreshTodayLive();
   });
 
   document.getElementById('reviewBanner').addEventListener('click', (e) => {

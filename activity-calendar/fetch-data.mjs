@@ -138,12 +138,22 @@ async function collectRepoData(repoConfig) {
     `https://api.github.com/repos/${owner}/${repo}/pulls?state=all&sort=created&direction=desc`
   );
 
-  // Fetch reviews for currently open PRs to identify PRs with fewer than 2 approvals
+  // Fetch reviews for open PRs (approval check) and recently updated PRs (for Review Fairy award)
   const openPrs = prs.filter((pr) => pr.state === 'open');
+  const fourteenDaysAgoMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
+  const recentPrsForReviews = TOKEN
+    ? prs.filter(
+        (pr) =>
+          pr.state === 'open' || new Date(pr.updated_at || pr.created_at).getTime() >= fourteenDaysAgoMs
+      ).slice(0, 25)
+    : openPrs;
+
   const prApproversByNumber = new Map();
-  if (openPrs.length > 0) {
-    console.log(`[${label}] Fetching reviews for ${openPrs.length} open PR(s)...`);
-    await mapWithConcurrency(openPrs, 6, async (pr) => {
+  const recentApprovalCounts = new Map();
+
+  if (recentPrsForReviews.length > 0) {
+    console.log(`[${label}] Fetching reviews for ${recentPrsForReviews.length} PR(s)...`);
+    await mapWithConcurrency(recentPrsForReviews, 6, async (pr) => {
       try {
         const reviews = await fetchPaginated(
           `https://api.github.com/repos/${owner}/${repo}/pulls/${pr.number}/reviews`,
@@ -151,6 +161,8 @@ async function collectRepoData(repoConfig) {
         );
         const prAuthor = normalizeAuthor(pr.user?.login || 'unknown', pr.user?.login);
         const latestStateByReviewer = new Map();
+        const approvedInWindow = new Set();
+
         for (const r of reviews) {
           const rLogin = r.user?.login || '';
           if (!rLogin || isBotAuthor(rLogin, rLogin)) continue;
@@ -159,11 +171,25 @@ async function collectRepoData(repoConfig) {
           if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
             latestStateByReviewer.set(reviewer, r.state);
           }
+          if (
+            r.state === 'APPROVED' &&
+            r.submitted_at &&
+            new Date(r.submitted_at).getTime() >= fourteenDaysAgoMs
+          ) {
+            approvedInWindow.add(reviewer);
+          }
         }
-        const approvers = [...latestStateByReviewer.entries()]
-          .filter(([, st]) => st === 'APPROVED')
-          .map(([reviewer]) => reviewer);
-        prApproversByNumber.set(pr.number, approvers);
+
+        if (pr.state === 'open') {
+          const approvers = [...latestStateByReviewer.entries()]
+            .filter(([, st]) => st === 'APPROVED')
+            .map(([reviewer]) => reviewer);
+          prApproversByNumber.set(pr.number, approvers);
+        }
+
+        for (const reviewer of approvedInWindow) {
+          recentApprovalCounts.set(reviewer, (recentApprovalCounts.get(reviewer) || 0) + 1);
+        }
       } catch (err) {
         console.warn(`[${label}] Skipped reviews for PR #${pr.number}: ${err.message}`);
       }
@@ -282,14 +308,18 @@ async function collectRepoData(repoConfig) {
   console.log(
     `[${label}] Collected ${commitMap.size} commits, ${prs.length} PRs.`
   );
-  return events;
+  return { events, recentApprovalCounts };
 }
 
 async function main() {
   const allEvents = [];
+  const totalApprovalCounts = new Map();
   for (const repoConfig of REPOS) {
-    const repoEvents = await collectRepoData(repoConfig);
+    const { events: repoEvents, recentApprovalCounts } = await collectRepoData(repoConfig);
     allEvents.push(...repoEvents);
+    for (const [reviewer, cnt] of recentApprovalCounts.entries()) {
+      totalApprovalCounts.set(reviewer, (totalApprovalCounts.get(reviewer) || 0) + cnt);
+    }
   }
 
   allEvents.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
@@ -330,6 +360,10 @@ async function main() {
       approvedCount: ev.approvedCount ?? 0,
     }));
 
+  const recentReviewStats = [...totalApprovalCounts.entries()]
+    .map(([reviewer, count]) => ({ reviewer, count }))
+    .sort((a, b) => b.count - a.count);
+
   const output = {
     generatedAt: new Date().toISOString(),
     repos: REPOS.map(({ id, label, shortLabel, owner, repo }) => ({
@@ -343,6 +377,7 @@ async function main() {
     })),
     members,
     pendingReviewPrs,
+    recentReviewStats,
     events: allEvents,
   };
 
