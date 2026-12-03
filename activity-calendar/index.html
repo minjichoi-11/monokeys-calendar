@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MONO / KEYS 팀 GitHub 활동 캘린더</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="header-left">
+          <div class="brand">MONO / KEYS</div>
+          <h1 class="title">팀 GitHub 활동 캘린더</h1>
+        </div>
+        <div class="header-right">
+          <div id="repoLinks" class="repo-links"></div>
+          <div id="updatedAt" class="updated-at">데이터 불러오는 중...</div>
+        </div>
+      </header>
+
+      <section class="stats-row" aria-label="월간 요약">
+        <div class="stat-card">
+          <div class="stat-label">선택 월 커밋</div>
+          <div id="statCommits" class="stat-value">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">선택 월 PR</div>
+          <div id="statPrs" class="stat-value">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">활동 일수</div>
+          <div id="statActiveDays" class="stat-value">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">참여 팀원</div>
+          <div id="statMembers" class="stat-value">-</div>
+        </div>
+      </section>
+
+      <section class="controls" aria-label="필터">
+        <div class="controls-top">
+          <div class="filter-group">
+            <span class="filter-label">달력 보기</span>
+            <div class="segmented" id="viewModeFilter">
+              <button type="button" class="seg-btn active" data-value="title">작업 타이틀</button>
+              <button type="button" class="seg-btn" data-value="member">팀원별</button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <span class="filter-label">레포</span>
+            <div class="segmented" id="repoFilter">
+              <button type="button" class="seg-btn active" data-value="all">전체</button>
+              <button type="button" class="seg-btn" data-value="frontend">Frontend</button>
+              <button type="button" class="seg-btn" data-value="backend">Backend</button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <span class="filter-label">유형</span>
+            <div class="segmented" id="typeFilter">
+              <button type="button" class="seg-btn active" data-value="all">전체</button>
+              <button type="button" class="seg-btn" data-value="commit">커밋</button>
+              <button type="button" class="seg-btn" data-value="pr">PR</button>
+            </div>
+          </div>
+
+          <label class="checkbox-label">
+            <input type="checkbox" id="hideMergeToggle" checked />
+            <span>머지 커밋 숨기기</span>
+          </label>
+        </div>
+
+        <div class="category-bar" id="categoryFilter" aria-label="카테고리 필터"></div>
+        <div class="member-bar" id="memberFilter" aria-label="팀원 필터"></div>
+      </section>
+
+      <main class="main-layout">
+        <section class="calendar-panel">
+          <div class="calendar-header">
+            <div class="month-nav">
+              <button type="button" id="prevMonthBtn" class="icon-btn" aria-label="이전 달">
+                &lsaquo;
+              </button>
+              <h2 id="monthTitle" class="month-title">-</h2>
+              <button type="button" id="nextMonthBtn" class="icon-btn" aria-label="다음 달">
+                &rsaquo;
+              </button>
+            </div>
+            <div class="month-actions">
+              <button type="button" id="latestBtn" class="ghost-btn">최근 활동월</button>
+              <button type="button" id="todayBtn" class="ghost-btn">오늘</button>
+            </div>
+          </div>
+
+          <div class="weekdays">
+            <div class="weekday sun">일</div>
+            <div class="weekday">월</div>
+            <div class="weekday">화</div>
+            <div class="weekday">수</div>
+            <div class="weekday">목</div>
+            <div class="weekday">금</div>
+            <div class="weekday sat">토</div>
+          </div>
+
+          <div id="calendarGrid" class="calendar-grid"></div>
+        </section>
+
+        <aside class="detail-panel" aria-label="일별 상세 활동">
+          <div class="detail-header">
+            <div>
+              <div class="detail-subtitle">일별 작업 기록</div>
+              <h3 id="detailDateTitle" class="detail-title">날짜를 선택하세요</h3>
+            </div>
+            <div id="detailCountBadge" class="detail-count">0건</div>
+          </div>
+
+          <div class="detail-filter-stack">
+            <div class="detail-repo-tabs" id="detailRepoTabs" aria-label="일별 레포 필터">
+              <button type="button" class="detail-repo-btn" data-repo="frontend">
+                <span class="badge badge-fe">FE</span>
+                <span>Frontend</span>
+                <span class="detail-repo-count" id="detailFeCount">0</span>
+              </button>
+              <button type="button" class="detail-repo-btn" data-repo="backend">
+                <span class="badge badge-be">BE</span>
+                <span>Backend</span>
+                <span class="detail-repo-count" id="detailBeCount">0</span>
+              </button>
+            </div>
+
+            <div class="detail-repo-tabs" id="detailTypeTabs" aria-label="일별 유형 필터">
+              <button type="button" class="detail-repo-btn" data-type="pr">
+                <span>PR</span>
+                <span class="detail-repo-count" id="detailPrCount">0</span>
+              </button>
+              <button type="button" class="detail-repo-btn" data-type="commit">
+                <span>커밋</span>
+                <span class="detail-repo-count" id="detailCommitCount">0</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="detailMemberSummary" class="detail-member-summary"></div>
+          <div id="detailList" class="detail-list"></div>
+        </aside>
+      </main>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

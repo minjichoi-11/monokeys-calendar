@@ -1,0 +1,947 @@
+const MEMBER_COLORS = [
+  '#4f46e5', // indigo
+  '#059669', // emerald
+  '#d97706', // amber
+  '#e11d48', // rose
+  '#0284c7', // sky
+  '#7c3aed', // violet
+  '#0d9488', // teal
+  '#ea580c', // orange
+  '#db2777', // pink
+  '#65a30d', // lime
+];
+
+const CATEGORIES = [
+  { id: 'feat', label: '기능', short: '기능', color: '#2563eb', bg: '#eff6ff' },
+  { id: 'fix', label: '버그수정', short: '수정', color: '#dc2626', bg: '#fef2f2' },
+  { id: 'refactor', label: '리팩토링', short: '리팩', color: '#7c3aed', bg: '#f5f3ff' },
+  { id: 'style', label: '스타일/UI', short: 'UI', color: '#db2777', bg: '#fdf2f8' },
+  { id: 'docs', label: '문서', short: '문서', color: '#0284c7', bg: '#f0f9ff' },
+  { id: 'chore', label: '설정/성능/테스트', short: '설정', color: '#d97706', bg: '#fffbeb' },
+  { id: 'etc', label: '기타', short: '기타', color: '#4b5563', bg: '#f3f4f6' },
+];
+
+const CATEGORY_MAP = new Map(CATEGORIES.map((c) => [c.id, c]));
+
+const AUTHOR_ALIASES = {
+  'oooiae99-bit': '이재규',
+  'holemandkw-ship-it': '이재규',
+  이재규: '이재규',
+  'nana-779': '다인',
+  다인: '다인',
+};
+
+function normalizeAuthor(login) {
+  const key = (login || 'unknown').normalize('NFC').trim();
+  const lowerKey = key.toLowerCase();
+  for (const [alias, canonical] of Object.entries(AUTHOR_ALIASES)) {
+    if (alias.normalize('NFC').toLowerCase() === lowerKey) return canonical;
+  }
+  return key;
+}
+
+const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+
+const state = {
+  data: null,
+  memberColors: new Map(),
+  year: new Date().getFullYear(),
+  month: new Date().getMonth(), // 0-indexed
+  selectedDate: null,
+  viewMode: 'title', // 'title' | 'member'
+  repoFilter: 'all',
+  detailRepoFilter: 'all', // 'all' | 'frontend' | 'backend'
+  detailTypeFilter: 'all', // 'all' | 'pr' | 'commit'
+  typeFilter: 'all',
+  categoryFilter: 'all',
+  memberFilter: 'all',
+  hideMergeCommits: true,
+  expandedPrIds: new Set(),
+  prCommitsCache: new Map(),
+  prCommitsLoading: new Set(),
+  prCommitsError: new Map(),
+};
+
+function classifyTitle(rawTitle) {
+  const title = (rawTitle || '').trim();
+  const patterns = [
+    { id: 'feat', re: /^(?:feat|feature)(?:\([^)]*\))?(?:\/[^\s:]+)?\s*[:/-]\s*/i },
+    { id: 'fix', re: /^(?:fix|hotfix|bugfix)(?:\([^)]*\))?(?:\/[^\s:]+)?\s*[:/-]\s*/i },
+    { id: 'refactor', re: /^refactor(?:\([^)]*\))?(?:\/[^\s:]+)?\s*[:/-]\s*/i },
+    { id: 'style', re: /^(?:style|design|ui)(?:\([^)]*\))?(?:\/[^\s:]+)?\s*[:/-]\s*/i },
+    { id: 'docs', re: /^docs?(?:\([^)]*\))?(?:\/[^\s:]+)?\s*[:/-]\s*/i },
+    {
+      id: 'chore',
+      re: /^(?:chore|perf|test|ci|build|config|setting|init)(?:\([^)]*\))?(?:\/[^\s:]+)?\s*[:/-]\s*/i,
+    },
+  ];
+
+  for (const { id, re } of patterns) {
+    const match = title.match(re);
+    if (match) {
+      const stripped = title.slice(match[0].length).trim();
+      return { category: id, shortTitle: stripped || title };
+    }
+  }
+
+  // Fallback keyword match for Korean/branch-style titles without colon
+  const lower = title.toLowerCase();
+  if (/^(feat|feature)\b/.test(lower) || /(구현|기능|추가)/.test(title)) {
+    return { category: 'feat', shortTitle: title };
+  }
+  if (/^(fix|bug)\b/.test(lower) || /(수정|버그|오류|에러|예외|해결)/.test(title)) {
+    return { category: 'fix', shortTitle: title };
+  }
+  if (/^refactor\b/.test(lower) || /(리팩토링|정리|개선|최적화)/.test(title)) {
+    return { category: 'refactor', shortTitle: title };
+  }
+  if (/^style\b/.test(lower) || /(디자인|스타일|레이아웃|폴리싱|css|ui)/i.test(title)) {
+    return { category: 'style', shortTitle: title };
+  }
+  if (/^docs\b/.test(lower) || /(문서|readme|주석)/i.test(title)) {
+    return { category: 'docs', shortTitle: title };
+  }
+  if (/(테스트|설정|배포|빌드|flyway|workflow|ci)/i.test(title)) {
+    return { category: 'chore', shortTitle: title };
+  }
+
+  return { category: 'etc', shortTitle: title };
+}
+
+function getCategoryMeta(id) {
+  return CATEGORY_MAP.get(id) || CATEGORY_MAP.get('etc');
+}
+
+function getTodayKst() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function formatDateKey(year, monthIndex, day) {
+  const m = String(monthIndex + 1).padStart(2, '0');
+  const d = String(day).padStart(2, '0');
+  return `${year}-${m}-${d}`;
+}
+
+function formatKoreanDate(dateKey) {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const weekday = WEEKDAY_NAMES[dt.getDay()];
+  return `${y}년 ${m}월 ${d}일 (${weekday})`;
+}
+
+function formatUpdatedAt(isoString) {
+  const dt = new Date(isoString);
+  return new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(dt);
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function getMemberColor(login) {
+  return state.memberColors.get(login) || '#6b7280';
+}
+
+function matchesBaseFilters(ev, { ignoreCategory = false, ignoreMember = false } = {}) {
+  if (state.repoFilter !== 'all' && ev.repo !== state.repoFilter) return false;
+  if (state.typeFilter !== 'all' && ev.type !== state.typeFilter) return false;
+  if (state.hideMergeCommits && ev.type === 'commit' && ev.isMerge) return false;
+  if (!ignoreCategory && state.categoryFilter !== 'all' && ev.category !== state.categoryFilter) {
+    return false;
+  }
+  if (!ignoreMember && state.memberFilter !== 'all' && ev.author !== state.memberFilter) {
+    return false;
+  }
+  return true;
+}
+
+function getFilteredEvents() {
+  if (!state.data) return [];
+  return state.data.events.filter((ev) => matchesBaseFilters(ev));
+}
+
+function groupEventsByDate(events) {
+  const map = new Map();
+  for (const ev of events) {
+    if (!map.has(ev.date)) map.set(ev.date, []);
+    map.get(ev.date).push(ev);
+  }
+  return map;
+}
+
+function renderRepoLinks() {
+  const container = document.getElementById('repoLinks');
+  container.innerHTML = state.data.repos
+    .map(
+      (r) =>
+        `<a class="repo-link" href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">
+          <span class="badge ${r.id === 'frontend' ? 'badge-fe' : 'badge-be'}">${escapeHtml(r.shortLabel)}</span>
+          <span>${escapeHtml(r.fullName)}</span>
+        </a>`
+    )
+    .join('');
+}
+
+function renderCategoryFilter() {
+  const container = document.getElementById('categoryFilter');
+  const eventsForCount = state.data.events.filter((ev) =>
+    matchesBaseFilters(ev, { ignoreCategory: true })
+  );
+
+  const countByCat = new Map();
+  for (const ev of eventsForCount) {
+    countByCat.set(ev.category, (countByCat.get(ev.category) || 0) + 1);
+  }
+
+  const chips = [
+    `<span class="bar-label">카테고리</span>`,
+    `<button type="button" class="cat-chip ${state.categoryFilter === 'all' ? 'active' : ''}" data-category="all">
+      <span>전체</span>
+      <span class="chip-count">${eventsForCount.length}</span>
+    </button>`,
+  ];
+
+  for (const cat of CATEGORIES) {
+    const count = countByCat.get(cat.id) || 0;
+    const active = state.categoryFilter === cat.id ? 'active' : '';
+    chips.push(
+      `<button type="button" class="cat-chip ${active}" data-category="${cat.id}">
+        <span class="dot" style="background:${cat.color}"></span>
+        <span>${escapeHtml(cat.label)}</span>
+        <span class="chip-count">${count}</span>
+      </button>`
+    );
+  }
+
+  container.innerHTML = chips.join('');
+}
+
+function renderMemberFilter() {
+  const container = document.getElementById('memberFilter');
+  const eventsForCount = state.data.events.filter((ev) =>
+    matchesBaseFilters(ev, { ignoreMember: true })
+  );
+
+  const countByAuthor = new Map();
+  for (const ev of eventsForCount) {
+    countByAuthor.set(ev.author, (countByAuthor.get(ev.author) || 0) + 1);
+  }
+
+  const chips = [
+    `<span class="bar-label">팀원</span>`,
+    `<button type="button" class="member-chip ${state.memberFilter === 'all' ? 'active' : ''}" data-member="all">
+      <span>전체 팀원</span>
+      <span class="chip-count">${eventsForCount.length}</span>
+    </button>`,
+  ];
+
+  for (const m of state.data.members) {
+    const count = countByAuthor.get(m.login) || 0;
+    const color = getMemberColor(m.login);
+    const active = state.memberFilter === m.login ? 'active' : '';
+    const avatarHtml = m.avatar
+      ? `<img src="${escapeHtml(m.avatar)}" alt="" loading="lazy" />`
+      : '';
+    chips.push(
+      `<button type="button" class="member-chip ${active}" data-member="${escapeHtml(m.login)}">
+        <span class="dot" style="background:${color}"></span>
+        ${avatarHtml}
+        <span>${escapeHtml(m.login)}</span>
+        <span class="chip-count">${count}</span>
+      </button>`
+    );
+  }
+
+  container.innerHTML = chips.join('');
+}
+
+function renderStats(filteredEvents) {
+  const monthPrefix = `${state.year}-${String(state.month + 1).padStart(2, '0')}-`;
+  const monthEvents = filteredEvents.filter((ev) => ev.date.startsWith(monthPrefix));
+
+  let commits = 0;
+  let prs = 0;
+  const activeDays = new Set();
+  const activeMembers = new Set();
+
+  for (const ev of monthEvents) {
+    if (ev.type === 'commit') commits += 1;
+    if (ev.type === 'pr') prs += 1;
+    activeDays.add(ev.date);
+    activeMembers.add(ev.author);
+  }
+
+  document.getElementById('statCommits').textContent = `${commits.toLocaleString()}건`;
+  document.getElementById('statPrs').textContent = `${prs.toLocaleString()}건`;
+  document.getElementById('statActiveDays').textContent = `${activeDays.size}일`;
+  document.getElementById('statMembers').textContent = `${activeMembers.size}명`;
+}
+
+function renderDayBodyByTitle(dayEvents) {
+  // Show PRs first so major work stands out, then commits
+  const ordered = [
+    ...dayEvents.filter((ev) => ev.type === 'pr'),
+    ...dayEvents.filter((ev) => ev.type === 'commit'),
+  ];
+
+  const visible = ordered.slice(0, 3);
+  const remaining = ordered.length - visible.length;
+
+  const rows = visible
+    .map((ev) => {
+      const cat = getCategoryMeta(ev.category);
+      const isPr = ev.type === 'pr';
+      const tooltip = `[${ev.repoShort} · ${cat.label} · ${ev.author}] ${ev.title}`;
+      return `<div class="day-title-row ${isPr ? 'is-pr' : ''}" style="--cat-color:${cat.color};--cat-bg:${cat.bg}" title="${escapeHtml(tooltip)}">
+        <span class="day-title-cat">${escapeHtml(cat.short)}</span>
+        ${isPr ? '<span class="day-title-pr-tag">PR</span>' : ''}
+        <span class="day-title-text">${escapeHtml(ev.shortTitle)}</span>
+      </div>`;
+    })
+    .join('');
+
+  return (
+    `<div class="day-titles">` +
+    rows +
+    (remaining > 0 ? `<div class="day-more">+${remaining}건 더보기</div>` : '') +
+    `</div>`
+  );
+}
+
+function renderDayBodyByMember(dayEvents) {
+  const byAuthor = new Map();
+  for (const ev of dayEvents) {
+    byAuthor.set(ev.author, (byAuthor.get(ev.author) || 0) + 1);
+  }
+
+  const sortedAuthors = [...byAuthor.entries()].sort((a, b) => b[1] - a[1]);
+  const visible = sortedAuthors.slice(0, 3);
+  const remaining = sortedAuthors.length - visible.length;
+
+  return (
+    `<div class="day-members">` +
+    visible
+      .map(([author, cnt]) => {
+        const color = getMemberColor(author);
+        return `<div class="day-member-row">
+          <span class="dot" style="background:${color}"></span>
+          <span class="day-member-name">${escapeHtml(author)}</span>
+          <span class="day-member-count">${cnt}</span>
+        </div>`;
+      })
+      .join('') +
+    (remaining > 0 ? `<div class="day-more">+${remaining}명</div>` : '') +
+    `</div>`
+  );
+}
+
+function renderCalendar(eventsByDate) {
+  document.getElementById('monthTitle').textContent = `${state.year}년 ${state.month + 1}월`;
+
+  const grid = document.getElementById('calendarGrid');
+  const firstDay = new Date(state.year, state.month, 1);
+  const startWeekday = firstDay.getDay();
+  const daysInMonth = new Date(state.year, state.month + 1, 0).getDate();
+  const prevMonthLastDate = new Date(state.year, state.month, 0).getDate();
+
+  const totalCells = Math.ceil((startWeekday + daysInMonth) / 7) * 7;
+  const todayKey = getTodayKst();
+
+  const cells = [];
+  for (let i = 0; i < totalCells; i++) {
+    let cellYear = state.year;
+    let cellMonth = state.month;
+    let dayNum;
+    let isOtherMonth = false;
+
+    if (i < startWeekday) {
+      dayNum = prevMonthLastDate - startWeekday + 1 + i;
+      cellMonth -= 1;
+      if (cellMonth < 0) {
+        cellMonth = 11;
+        cellYear -= 1;
+      }
+      isOtherMonth = true;
+    } else if (i >= startWeekday + daysInMonth) {
+      dayNum = i - (startWeekday + daysInMonth) + 1;
+      cellMonth += 1;
+      if (cellMonth > 11) {
+        cellMonth = 0;
+        cellYear += 1;
+      }
+      isOtherMonth = true;
+    } else {
+      dayNum = i - startWeekday + 1;
+    }
+
+    const dateKey = formatDateKey(cellYear, cellMonth, dayNum);
+    const weekday = i % 7;
+    const dayEvents = eventsByDate.get(dateKey) || [];
+
+    const classes = ['day-cell'];
+    if (isOtherMonth) classes.push('other-month');
+    if (weekday === 0) classes.push('sun');
+    if (weekday === 6) classes.push('sat');
+    if (dateKey === todayKey) classes.push('today');
+    if (dateKey === state.selectedDate) classes.push('selected');
+
+    let bodyHtml = '';
+    let footerHtml = '';
+    if (dayEvents.length > 0) {
+      bodyHtml =
+        state.viewMode === 'title'
+          ? renderDayBodyByTitle(dayEvents)
+          : renderDayBodyByMember(dayEvents);
+
+      let cCount = 0;
+      let pCount = 0;
+      for (const ev of dayEvents) {
+        if (ev.type === 'commit') cCount += 1;
+        if (ev.type === 'pr') pCount += 1;
+      }
+      const parts = [];
+      if (cCount > 0) parts.push(`커밋 ${cCount}`);
+      if (pCount > 0) parts.push(`PR ${pCount}`);
+      footerHtml = `<div class="day-footer">${parts.join(' · ')}</div>`;
+    }
+
+    cells.push(`
+      <button type="button" class="${classes.join(' ')}" data-date="${dateKey}">
+        <div class="day-top">
+          <span class="day-num">${dayNum}</span>
+          ${dayEvents.length > 0 ? `<span class="day-total-pill">${dayEvents.length}</span>` : ''}
+        </div>
+        ${bodyHtml}
+        ${footerHtml}
+      </button>
+    `);
+  }
+
+  grid.innerHTML = cells.join('');
+}
+
+function getPrCommits(pr) {
+  if (Array.isArray(pr.commits)) {
+    return pr.commits.map((c) => ({
+      ...c,
+      author: normalizeAuthor(c.author),
+    }));
+  }
+  if (state.prCommitsCache.has(pr.id)) {
+    return state.prCommitsCache.get(pr.id);
+  }
+  return null;
+}
+
+async function fetchPrCommitsIfNeeded(pr) {
+  if (getPrCommits(pr) !== null || state.prCommitsLoading.has(pr.id)) return;
+
+  const repoMeta = state.data?.repos?.find((r) => r.id === pr.repo);
+  if (!repoMeta?.fullName) return;
+
+  state.prCommitsLoading.add(pr.id);
+  state.prCommitsError.delete(pr.id);
+  renderAll();
+
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${repoMeta.fullName}/pulls/${pr.number}/commits?per_page=100`,
+      { headers: { Accept: 'application/vnd.github+json' } }
+    );
+    if (!res.ok) {
+      throw new Error(res.status === 403 ? 'GitHub API 호출 한도 초과 (잠시 후 다시 시도)' : `HTTP ${res.status}`);
+    }
+    const rawCommits = await res.json();
+    const kstDateFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Seoul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const kstTimeFmt = new Intl.DateTimeFormat('ko-KR', {
+      timeZone: 'Asia/Seoul',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+
+    const formatted = rawCommits.map((c) => {
+      const ts = c.commit?.author?.date || c.commit?.committer?.date || pr.timestamp;
+      const rawLogin = c.author?.login || c.commit?.author?.name || 'unknown';
+      return {
+        sha: c.sha.slice(0, 7),
+        title: (c.commit?.message || '').split('\n')[0].trim() || '(메시지 없음)',
+        author: normalizeAuthor(rawLogin),
+        date: kstDateFmt.format(new Date(ts)),
+        timeKst: kstTimeFmt.format(new Date(ts)),
+        url: c.html_url,
+      };
+    });
+    state.prCommitsCache.set(pr.id, formatted);
+  } catch (err) {
+    state.prCommitsError.set(pr.id, err.message);
+  } finally {
+    state.prCommitsLoading.delete(pr.id);
+    renderAll();
+  }
+}
+
+function renderPrDrawerContent(pr) {
+  const commits = getPrCommits(pr);
+  const isLoading = state.prCommitsLoading.has(pr.id);
+  const errMsg = state.prCommitsError.get(pr.id);
+
+  let bodyHtml = '';
+  if (isLoading) {
+    bodyHtml = '<div class="pr-drawer-status">포함된 커밋을 불러오는 중...</div>';
+  } else if (errMsg) {
+    bodyHtml = `<div class="pr-drawer-status">커밋을 불러오지 못했습니다: ${escapeHtml(errMsg)}</div>`;
+  } else if (!commits || commits.length === 0) {
+    bodyHtml = '<div class="pr-drawer-status">포함된 커밋이 없습니다.</div>';
+  } else {
+    bodyHtml =
+      '<div class="pr-commit-list">' +
+      commits
+        .map((c) => {
+          const { category } = classifyTitle(c.title);
+          const cat = getCategoryMeta(category);
+          return `
+            <a class="pr-commit-item" href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer">
+              <div class="pr-commit-top">
+                <span class="badge-cat" style="background:${cat.bg};color:${cat.color}">${escapeHtml(cat.short)}</span>
+                <span class="badge-sha">${escapeHtml(c.sha)}</span>
+              </div>
+              <div class="pr-commit-title">${escapeHtml(c.title)}</div>
+              <div class="pr-commit-meta">
+                <span class="event-author">
+                  <span class="dot" style="background:${getMemberColor(c.author)}"></span>
+                  ${escapeHtml(c.author)}
+                </span>
+                <span>${escapeHtml(c.date)} ${escapeHtml(c.timeKst)}</span>
+              </div>
+            </a>
+          `;
+        })
+        .join('') +
+      '</div>';
+  }
+
+  const countText = commits ? `포함된 커밋 (${commits.length}건)` : '포함된 커밋';
+
+  return `
+    <div class="pr-drawer">
+      <div class="pr-drawer-header">
+        <span>${countText}</span>
+        <a class="pr-github-link" href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer">
+          GitHub에서 PR 보기 ↗
+        </a>
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+}
+
+function renderDetail(eventsByDate) {
+  const titleEl = document.getElementById('detailDateTitle');
+  const countEl = document.getElementById('detailCountBadge');
+  const summaryEl = document.getElementById('detailMemberSummary');
+  const listEl = document.getElementById('detailList');
+  const feCountEl = document.getElementById('detailFeCount');
+  const beCountEl = document.getElementById('detailBeCount');
+  const prCountEl = document.getElementById('detailPrCount');
+  const commitCountEl = document.getElementById('detailCommitCount');
+
+  document.querySelectorAll('#detailRepoTabs .detail-repo-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.repo === state.detailRepoFilter);
+  });
+  document.querySelectorAll('#detailTypeTabs .detail-repo-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.type === state.detailTypeFilter);
+  });
+
+  if (!state.selectedDate) {
+    titleEl.textContent = '날짜를 선택하세요';
+    countEl.textContent = '0건';
+    feCountEl.textContent = '0';
+    beCountEl.textContent = '0';
+    prCountEl.textContent = '0';
+    commitCountEl.textContent = '0';
+    summaryEl.innerHTML = '';
+    listEl.innerHTML =
+      '<div class="empty-state">달력에서 날짜를 클릭하면 그날의 커밋과 PR을 확인할 수 있습니다.</div>';
+    return;
+  }
+
+  const allDayEvents = eventsByDate.get(state.selectedDate) || [];
+
+  // Counts for FE/BE respect the current detailTypeFilter
+  const eventsForRepoCount =
+    state.detailTypeFilter === 'all'
+      ? allDayEvents
+      : allDayEvents.filter((ev) => ev.type === state.detailTypeFilter);
+  feCountEl.textContent = String(
+    eventsForRepoCount.filter((ev) => ev.repo === 'frontend').length
+  );
+  beCountEl.textContent = String(
+    eventsForRepoCount.filter((ev) => ev.repo === 'backend').length
+  );
+
+  // Counts for PR/Commit respect the current detailRepoFilter
+  const eventsForTypeCount =
+    state.detailRepoFilter === 'all'
+      ? allDayEvents
+      : allDayEvents.filter((ev) => ev.repo === state.detailRepoFilter);
+  prCountEl.textContent = String(eventsForTypeCount.filter((ev) => ev.type === 'pr').length);
+  commitCountEl.textContent = String(
+    eventsForTypeCount.filter((ev) => ev.type === 'commit').length
+  );
+
+  const dayEvents = eventsForTypeCount.filter(
+    (ev) => state.detailTypeFilter === 'all' || ev.type === state.detailTypeFilter
+  );
+
+  titleEl.textContent = formatKoreanDate(state.selectedDate);
+  countEl.textContent = `${dayEvents.length}건`;
+
+  if (dayEvents.length === 0) {
+    summaryEl.innerHTML = '';
+    const emptyMsg =
+      allDayEvents.length > 0
+        ? '선택한 조건에 해당하는 활동 기록이 없습니다.'
+        : '이 날짜에는 기록된 활동이 없습니다.';
+    listEl.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
+    return;
+  }
+
+  const byAuthor = new Map();
+  for (const ev of dayEvents) {
+    byAuthor.set(ev.author, (byAuthor.get(ev.author) || 0) + 1);
+  }
+
+  summaryEl.innerHTML = [...byAuthor.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(
+      ([author, cnt]) =>
+        `<span class="summary-pill">
+          <span class="dot" style="background:${getMemberColor(author)}"></span>
+          <span>${escapeHtml(author)}</span>
+          <strong>${cnt}</strong>
+        </span>`
+    )
+    .join('');
+
+  const prs = dayEvents.filter((ev) => ev.type === 'pr');
+  const commits = dayEvents.filter((ev) => ev.type === 'commit');
+
+  const sections = [];
+
+  if (prs.length > 0) {
+    const items = prs
+      .map((pr) => {
+        const repoBadge = pr.repo === 'frontend' ? 'badge-fe' : 'badge-be';
+        const cat = getCategoryMeta(pr.category);
+        const isExpanded = state.expandedPrIds.has(pr.id);
+        const stateBadge =
+          pr.prState === 'merged'
+            ? '<span class="badge badge-merged">Merged</span>'
+            : pr.prState === 'open'
+              ? '<span class="badge badge-open">Open</span>'
+              : '<span class="badge badge-closed">Closed</span>';
+        return `
+          <div class="pr-card ${isExpanded ? 'expanded' : ''}">
+            <button type="button" class="pr-toggle-btn" data-pr-id="${escapeHtml(pr.id)}" aria-expanded="${isExpanded}">
+              <div class="event-meta">
+                <span class="badge ${repoBadge}">${escapeHtml(pr.repoShort)}</span>
+                <span class="badge-cat" style="background:${cat.bg};color:${cat.color}">${escapeHtml(cat.label)}</span>
+                ${stateBadge}
+                <span class="badge-sha">#${pr.number}</span>
+                <span class="pr-chevron">▸</span>
+              </div>
+              <div class="event-title">${escapeHtml(pr.title)}</div>
+              <div class="event-footer">
+                <span class="event-author">
+                  <span class="dot" style="background:${getMemberColor(pr.author)}"></span>
+                  ${escapeHtml(pr.author)}
+                </span>
+                <span>${escapeHtml(pr.timeKst)}</span>
+              </div>
+            </button>
+            ${isExpanded ? renderPrDrawerContent(pr) : ''}
+          </div>
+        `;
+      })
+      .join('');
+
+    sections.push(`
+      <div>
+        <h4 class="detail-section-title">
+          <span>Pull Requests</span>
+          <span>${prs.length}건</span>
+        </h4>
+        <div class="event-items">${items}</div>
+      </div>
+    `);
+  }
+
+  if (commits.length > 0) {
+    const items = commits
+      .map((c) => {
+        const repoBadge = c.repo === 'frontend' ? 'badge-fe' : 'badge-be';
+        const cat = getCategoryMeta(c.category);
+        return `
+          <a class="event-card" href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer">
+            <div class="event-meta">
+              <span class="badge ${repoBadge}">${escapeHtml(c.repoShort)}</span>
+              <span class="badge-cat" style="background:${cat.bg};color:${cat.color}">${escapeHtml(cat.label)}</span>
+              <span class="badge-sha">${escapeHtml(c.sha)}</span>
+              ${c.isMerge ? '<span class="badge badge-closed">Merge</span>' : ''}
+            </div>
+            <div class="event-title">${escapeHtml(c.title)}</div>
+            <div class="event-footer">
+              <span class="event-author">
+                <span class="dot" style="background:${getMemberColor(c.author)}"></span>
+                ${escapeHtml(c.author)}
+              </span>
+              <span>${escapeHtml(c.timeKst)}</span>
+            </div>
+          </a>
+        `;
+      })
+      .join('');
+
+    sections.push(`
+      <div>
+        <h4 class="detail-section-title">
+          <span>Commits</span>
+          <span>${commits.length}건</span>
+        </h4>
+        <div class="event-items">${items}</div>
+      </div>
+    `);
+  }
+
+  listEl.innerHTML = sections.join('');
+}
+
+function renderAll() {
+  const filteredEvents = getFilteredEvents();
+  const eventsByDate = groupEventsByDate(filteredEvents);
+  renderCategoryFilter();
+  renderMemberFilter();
+  renderStats(filteredEvents);
+  renderCalendar(eventsByDate);
+  renderDetail(eventsByDate);
+}
+
+function jumpToDate(dateKey) {
+  const [y, m] = dateKey.split('-').map(Number);
+  state.year = y;
+  state.month = m - 1;
+  state.selectedDate = dateKey;
+  renderAll();
+}
+
+function bindEvents() {
+  document.getElementById('prevMonthBtn').addEventListener('click', () => {
+    state.month -= 1;
+    if (state.month < 0) {
+      state.month = 11;
+      state.year -= 1;
+    }
+    renderAll();
+  });
+
+  document.getElementById('nextMonthBtn').addEventListener('click', () => {
+    state.month += 1;
+    if (state.month > 11) {
+      state.month = 0;
+      state.year += 1;
+    }
+    renderAll();
+  });
+
+  document.getElementById('todayBtn').addEventListener('click', () => {
+    jumpToDate(getTodayKst());
+  });
+
+  document.getElementById('latestBtn').addEventListener('click', () => {
+    const filtered = getFilteredEvents();
+    if (filtered.length > 0) {
+      jumpToDate(filtered[0].date);
+    } else {
+      jumpToDate(getTodayKst());
+    }
+  });
+
+  document.getElementById('viewModeFilter').addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    state.viewMode = btn.dataset.value;
+    document.querySelectorAll('#viewModeFilter .seg-btn').forEach((el) => {
+      el.classList.toggle('active', el === btn);
+    });
+    renderAll();
+  });
+
+  document.getElementById('repoFilter').addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    state.repoFilter = btn.dataset.value;
+    document.querySelectorAll('#repoFilter .seg-btn').forEach((el) => {
+      el.classList.toggle('active', el === btn);
+    });
+    renderAll();
+  });
+
+  document.getElementById('typeFilter').addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    state.typeFilter = btn.dataset.value;
+    document.querySelectorAll('#typeFilter .seg-btn').forEach((el) => {
+      el.classList.toggle('active', el === btn);
+    });
+    renderAll();
+  });
+
+  document.getElementById('hideMergeToggle').addEventListener('change', (e) => {
+    state.hideMergeCommits = e.target.checked;
+    renderAll();
+  });
+
+  document.getElementById('categoryFilter').addEventListener('click', (e) => {
+    const chip = e.target.closest('.cat-chip');
+    if (!chip) return;
+    state.categoryFilter = chip.dataset.category;
+    renderAll();
+  });
+
+  document.getElementById('memberFilter').addEventListener('click', (e) => {
+    const chip = e.target.closest('.member-chip');
+    if (!chip) return;
+    state.memberFilter = chip.dataset.member;
+    renderAll();
+  });
+
+  document.getElementById('detailRepoTabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.detail-repo-btn');
+    if (!btn) return;
+    const repo = btn.dataset.repo;
+    state.detailRepoFilter = state.detailRepoFilter === repo ? 'all' : repo;
+    renderAll();
+  });
+
+  document.getElementById('detailTypeTabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.detail-repo-btn');
+    if (!btn) return;
+    const type = btn.dataset.type;
+    state.detailTypeFilter = state.detailTypeFilter === type ? 'all' : type;
+    renderAll();
+  });
+
+  document.getElementById('detailList').addEventListener('click', (e) => {
+    const toggleBtn = e.target.closest('.pr-toggle-btn');
+    if (!toggleBtn) return;
+    const prId = toggleBtn.dataset.prId;
+    if (state.expandedPrIds.has(prId)) {
+      state.expandedPrIds.delete(prId);
+      renderAll();
+    } else {
+      state.expandedPrIds.add(prId);
+      const pr = state.data?.events?.find((ev) => ev.id === prId);
+      renderAll();
+      if (pr) {
+        fetchPrCommitsIfNeeded(pr);
+      }
+    }
+  });
+
+  document.getElementById('calendarGrid').addEventListener('click', (e) => {
+    const cell = e.target.closest('.day-cell');
+    if (!cell) return;
+    const dateKey = cell.dataset.date;
+    const [y, m] = dateKey.split('-').map(Number);
+    state.selectedDate = dateKey;
+    if (y !== state.year || m - 1 !== state.month) {
+      state.year = y;
+      state.month = m - 1;
+    }
+    renderAll();
+  });
+}
+
+async function init() {
+  bindEvents();
+  try {
+    const res = await fetch('./data.json', { cache: 'no-store' });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const rawData = await res.json();
+    rawData.events = rawData.events.map((ev) => ({
+      ...ev,
+      author: normalizeAuthor(ev.author),
+      ...classifyTitle(ev.title),
+    }));
+
+    const memberMap = new Map();
+    for (const ev of rawData.events) {
+      if (!memberMap.has(ev.author)) {
+        memberMap.set(ev.author, {
+          login: ev.author,
+          avatar: ev.avatar || null,
+          commits: 0,
+          prs: 0,
+          total: 0,
+        });
+      }
+      const m = memberMap.get(ev.author);
+      if (!m.avatar && ev.avatar) m.avatar = ev.avatar;
+      if (ev.type === 'commit') m.commits += 1;
+      if (ev.type === 'pr') m.prs += 1;
+      m.total += 1;
+    }
+    rawData.members = [...memberMap.values()].sort((a, b) => b.total - a.total);
+
+    state.data = rawData;
+
+    state.data.members.forEach((m, idx) => {
+      state.memberColors.set(m.login, MEMBER_COLORS[idx % MEMBER_COLORS.length]);
+    });
+
+    renderRepoLinks();
+    document.getElementById('updatedAt').textContent =
+      `마지막 업데이트: ${formatUpdatedAt(state.data.generatedAt)} (KST)`;
+
+    // Open on the most recent activity date so the calendar immediately shows data
+    const latest = state.data.events[0]?.date || getTodayKst();
+    jumpToDate(latest);
+  } catch (err) {
+    document.getElementById('updatedAt').textContent = '데이터를 불러오지 못했습니다.';
+    document.getElementById('detailList').innerHTML = `
+      <div class="empty-state">
+        <code>data.json</code>을 불러오지 못했습니다.<br />
+        먼저 <code>node activity-calendar/fetch-data.mjs</code>를 실행해 주세요.<br />
+        <small>(${escapeHtml(err.message)})</small>
+      </div>
+    `;
+  }
+}
+
+init();
