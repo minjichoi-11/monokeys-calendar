@@ -466,6 +466,7 @@ body {
 .day-cell {
   min-height: 112px;
   padding: 8px;
+  border: none;
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   background: var(--surface);
