@@ -150,6 +150,8 @@ async function collectRepoData(repoConfig) {
 
   const prApproversByNumber = new Map();
   const recentApprovalCounts = new Map();
+  // Map of KST date -> Map(reviewer -> unique PR approval count on that date)
+  const approvalsByDate = new Map();
 
   if (recentPrsForReviews.length > 0) {
     console.log(`[${label}] Fetching reviews for ${recentPrsForReviews.length} PR(s)...`);
@@ -162,6 +164,7 @@ async function collectRepoData(repoConfig) {
         const prAuthor = normalizeAuthor(pr.user?.login || 'unknown', pr.user?.login);
         const latestStateByReviewer = new Map();
         const approvedInWindow = new Set();
+        const approvedDatesByReviewer = new Map();
 
         for (const r of reviews) {
           const rLogin = r.user?.login || '';
@@ -177,6 +180,11 @@ async function collectRepoData(repoConfig) {
             new Date(r.submitted_at).getTime() >= fourteenDaysAgoMs
           ) {
             approvedInWindow.add(reviewer);
+            const kstDate = toKstDate(r.submitted_at);
+            if (!approvedDatesByReviewer.has(reviewer)) {
+              approvedDatesByReviewer.set(reviewer, new Set());
+            }
+            approvedDatesByReviewer.get(reviewer).add(kstDate);
           }
         }
 
@@ -189,6 +197,14 @@ async function collectRepoData(repoConfig) {
 
         for (const reviewer of approvedInWindow) {
           recentApprovalCounts.set(reviewer, (recentApprovalCounts.get(reviewer) || 0) + 1);
+        }
+
+        for (const [reviewer, dateSet] of approvedDatesByReviewer.entries()) {
+          for (const kstDate of dateSet) {
+            if (!approvalsByDate.has(kstDate)) approvalsByDate.set(kstDate, new Map());
+            const dateMap = approvalsByDate.get(kstDate);
+            dateMap.set(reviewer, (dateMap.get(reviewer) || 0) + 1);
+          }
         }
       } catch (err) {
         console.warn(`[${label}] Skipped reviews for PR #${pr.number}: ${err.message}`);
@@ -308,17 +324,29 @@ async function collectRepoData(repoConfig) {
   console.log(
     `[${label}] Collected ${commitMap.size} commits, ${prs.length} PRs.`
   );
-  return { events, recentApprovalCounts };
+  return { events, recentApprovalCounts, approvalsByDate };
 }
 
 async function main() {
   const allEvents = [];
   const totalApprovalCounts = new Map();
+  const totalApprovalsByDate = new Map();
   for (const repoConfig of REPOS) {
-    const { events: repoEvents, recentApprovalCounts } = await collectRepoData(repoConfig);
+    const {
+      events: repoEvents,
+      recentApprovalCounts,
+      approvalsByDate,
+    } = await collectRepoData(repoConfig);
     allEvents.push(...repoEvents);
     for (const [reviewer, cnt] of recentApprovalCounts.entries()) {
       totalApprovalCounts.set(reviewer, (totalApprovalCounts.get(reviewer) || 0) + cnt);
+    }
+    for (const [kstDate, reviewerMap] of approvalsByDate.entries()) {
+      if (!totalApprovalsByDate.has(kstDate)) totalApprovalsByDate.set(kstDate, new Map());
+      const mergedMap = totalApprovalsByDate.get(kstDate);
+      for (const [reviewer, cnt] of reviewerMap.entries()) {
+        mergedMap.set(reviewer, (mergedMap.get(reviewer) || 0) + cnt);
+      }
     }
   }
 
@@ -364,6 +392,13 @@ async function main() {
     .map(([reviewer, count]) => ({ reviewer, count }))
     .sort((a, b) => b.count - a.count);
 
+  const reviewApprovalsByDate = {};
+  for (const [kstDate, reviewerMap] of totalApprovalsByDate.entries()) {
+    reviewApprovalsByDate[kstDate] = [...reviewerMap.entries()]
+      .map(([reviewer, count]) => ({ reviewer, count }))
+      .sort((a, b) => b.count - a.count);
+  }
+
   const output = {
     generatedAt: new Date().toISOString(),
     repos: REPOS.map(({ id, label, shortLabel, owner, repo }) => ({
@@ -378,6 +413,7 @@ async function main() {
     members,
     pendingReviewPrs,
     recentReviewStats,
+    reviewApprovalsByDate,
     events: allEvents,
   };
 

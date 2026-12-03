@@ -1029,7 +1029,7 @@ function renderFunBoard() {
   const todayEvents = workEvents.filter((ev) => ev.date === todayKey);
   const todayCommits = todayEvents.filter((ev) => ev.type === 'commit');
 
-  // 1. Mini Awards (4 in 1 clean horizontal row)
+  // 1. Mini Awards (4 in 1 clean horizontal row — strictly today KST)
   const earliestToday = [...todayCommits].sort((a, b) => a.timeKst.localeCompare(b.timeKst))[0];
   const earlyBird = earliestToday
     ? { winner: earliestToday.author, desc: `오늘 ${earliestToday.timeKst}` }
@@ -1040,45 +1040,26 @@ function renderFunBoard() {
     return h >= 0 && h < 6;
   };
   const nightToday = todayCommits.filter((ev) => isNightTime(ev.timeKst));
-  const nightRecent = workEvents.filter(
-    (ev) => ev.type === 'commit' && ev.date >= sevenDaysAgoKey && isNightTime(ev.timeKst)
-  );
-  const nightPool = nightToday.length > 0 ? nightToday : nightRecent;
-  const latestNight = [...nightPool].sort((a, b) => b.timeKst.localeCompare(a.timeKst))[0];
+  const latestNight = [...nightToday].sort((a, b) => b.timeKst.localeCompare(a.timeKst))[0];
   const nightOwl = latestNight
-    ? {
-        winner: latestNight.author,
-        desc: `${nightToday.length > 0 ? '오늘' : latestNight.date.slice(5)} ${latestNight.timeKst}`,
-      }
-    : { winner: '없음', desc: '새벽 기록 없음' };
+    ? { winner: latestNight.author, desc: `오늘 ${latestNight.timeKst}` }
+    : { winner: '대기 중', desc: '새벽 00~06시' };
 
   const fixToday = todayEvents.filter((ev) => ev.category === 'fix');
-  const fixPool =
-    fixToday.length > 0
-      ? fixToday
-      : workEvents.filter((ev) => ev.date >= sevenDaysAgoKey && ev.category === 'fix');
   const fixCounts = new Map();
-  for (const ev of fixPool) {
+  for (const ev of fixToday) {
     fixCounts.set(ev.author, (fixCounts.get(ev.author) || 0) + 1);
   }
   const topFixer = [...fixCounts.entries()].sort((a, b) => b[1] - a[1])[0];
   const bugHunter = topFixer
-    ? {
-        winner: topFixer[0],
-        desc: `${fixToday.length > 0 ? '오늘' : '7일'} fix ${topFixer[1]}건`,
-      }
-    : { winner: '없음', desc: 'fix 기록 없음' };
+    ? { winner: topFixer[0], desc: `오늘 fix ${topFixer[1]}건` }
+    : { winner: '대기 중', desc: '오늘 버그 수정' };
 
-  const reviewStats = Array.isArray(state.data.recentReviewStats)
-    ? state.data.recentReviewStats
-    : [];
-  const topReviewer = reviewStats[0];
+  const todayReviews = state.data.reviewApprovalsByDate?.[todayKey] || [];
+  const topReviewer = todayReviews[0];
   const reviewFairy = topReviewer
-    ? {
-        winner: normalizeAuthor(topReviewer.reviewer),
-        desc: `승인 ${topReviewer.count}회`,
-      }
-    : { winner: '집계 중', desc: '최근 14일' };
+    ? { winner: normalizeAuthor(topReviewer.reviewer), desc: `오늘 승인 ${topReviewer.count}회` }
+    : { winner: '대기 중', desc: '오늘 PR 승인' };
 
   const awardsHtml = `
     <div class="fun-awards-row">
