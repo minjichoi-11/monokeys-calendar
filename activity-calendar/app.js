@@ -56,6 +56,7 @@ const state = {
   categoryFilter: 'all',
   memberFilter: 'all',
   hideMergeCommits: true,
+  reviewBannerOpen: true,
   expandedPrIds: new Set(),
   prCommitsCache: new Map(),
   prCommitsLoading: new Set(),
@@ -740,9 +741,80 @@ function renderDetail(eventsByDate) {
   listEl.innerHTML = sections.join('');
 }
 
+function renderReviewBanner() {
+  const container = document.getElementById('reviewBanner');
+  if (!container || !state.data) return;
+
+  const allPending = Array.isArray(state.data.pendingReviewPrs)
+    ? state.data.pendingReviewPrs
+    : [];
+
+  const pending = allPending.filter((pr) => {
+    if (state.repoFilter !== 'all' && pr.repo !== state.repoFilter) return false;
+    return true;
+  });
+
+  if (pending.length === 0) {
+    container.classList.add('hidden');
+    container.innerHTML = '';
+    return;
+  }
+
+  container.classList.remove('hidden');
+
+  const cardsHtml = pending
+    .map((pr) => {
+      const repoBadge = pr.repo === 'frontend' ? 'badge-fe' : 'badge-be';
+      const approvedCount = pr.approvedCount ?? 0;
+      const approvalBadgeClass =
+        approvedCount === 0 ? 'badge-review-zero' : 'badge-review-one';
+      const approvers = Array.isArray(pr.approvers)
+        ? pr.approvers.map((name) => normalizeAuthor(name))
+        : [];
+      const approvalText =
+        approvers.length > 0
+          ? `✓ ${approvers.map(escapeHtml).join(', ')} 승인`
+          : '승인 대기 중';
+      const author = normalizeAuthor(pr.author);
+
+      return `
+        <a class="review-pr-card" href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer">
+          <div class="review-pr-main">
+            <div class="review-pr-meta">
+              <span class="badge ${repoBadge}">${escapeHtml(pr.repoShort)}</span>
+              <span class="badge ${approvalBadgeClass}">승인 ${approvedCount}/2</span>
+              <span class="badge-sha">#${pr.number}</span>
+            </div>
+            <div class="review-pr-title" title="${escapeHtml(pr.title)}">${escapeHtml(pr.title)}</div>
+            <div class="review-pr-sub">작성자 ${escapeHtml(author)} · ${approvalText}</div>
+          </div>
+          <span class="review-pr-link">리뷰 ↗</span>
+        </a>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <button
+      type="button"
+      class="review-banner-toggle"
+      id="reviewBannerToggleBtn"
+      aria-expanded="${state.reviewBannerOpen}"
+    >
+      <div class="review-banner-left">
+        <span class="review-pill">리뷰 대기 ${pending.length}건</span>
+        <span class="review-banner-title">승인 2명 미만인 Open PR</span>
+      </div>
+      <span class="review-banner-arrow">${state.reviewBannerOpen ? '접기 ▴' : '펼치기 ▾'}</span>
+    </button>
+    ${state.reviewBannerOpen ? `<div class="review-banner-list">${cardsHtml}</div>` : ''}
+  `;
+}
+
 function renderAll() {
   const filteredEvents = getFilteredEvents();
   const eventsByDate = groupEventsByDate(filteredEvents);
+  renderReviewBanner();
   renderCategoryFilter();
   renderMemberFilter();
   renderStats(filteredEvents);
@@ -830,6 +902,13 @@ function bindEvents() {
     if (!chip) return;
     state.categoryFilter = chip.dataset.category;
     renderAll();
+  });
+
+  document.getElementById('reviewBanner').addEventListener('click', (e) => {
+    const toggleBtn = e.target.closest('#reviewBannerToggleBtn');
+    if (!toggleBtn) return;
+    state.reviewBannerOpen = !state.reviewBannerOpen;
+    renderReviewBanner();
   });
 
   document.getElementById('memberFilter').addEventListener('click', (e) => {

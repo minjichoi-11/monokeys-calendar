@@ -138,9 +138,41 @@ async function collectRepoData(repoConfig) {
     `https://api.github.com/repos/${owner}/${repo}/pulls?state=all&sort=created&direction=desc`
   );
 
+  // Fetch reviews for currently open PRs to identify PRs with fewer than 2 approvals
+  const openPrs = prs.filter((pr) => pr.state === 'open');
+  const prApproversByNumber = new Map();
+  if (openPrs.length > 0) {
+    console.log(`[${label}] Fetching reviews for ${openPrs.length} open PR(s)...`);
+    await mapWithConcurrency(openPrs, 6, async (pr) => {
+      try {
+        const reviews = await fetchPaginated(
+          `https://api.github.com/repos/${owner}/${repo}/pulls/${pr.number}/reviews`,
+          3
+        );
+        const prAuthor = normalizeAuthor(pr.user?.login || 'unknown', pr.user?.login);
+        const latestStateByReviewer = new Map();
+        for (const r of reviews) {
+          const rLogin = r.user?.login || '';
+          if (!rLogin || isBotAuthor(rLogin, rLogin)) continue;
+          const reviewer = normalizeAuthor(rLogin, rLogin);
+          if (reviewer === prAuthor) continue;
+          if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
+            latestStateByReviewer.set(reviewer, r.state);
+          }
+        }
+        const approvers = [...latestStateByReviewer.entries()]
+          .filter(([, st]) => st === 'APPROVED')
+          .map(([reviewer]) => reviewer);
+        prApproversByNumber.set(pr.number, approvers);
+      } catch (err) {
+        console.warn(`[${label}] Skipped reviews for PR #${pr.number}: ${err.message}`);
+      }
+    });
+  }
+
   // When authenticated (e.g. GitHub Actions), pre-fetch commits for all PRs.
   // When unauthenticated locally, only fetch open PR commits to stay under the 60 req/hr limit.
-  const prsToFetchCommits = TOKEN ? prs : prs.filter((pr) => pr.state === 'open');
+  const prsToFetchCommits = TOKEN ? prs : openPrs;
   if (prsToFetchCommits.length > 0) {
     console.log(`[${label}] Fetching commits for ${prsToFetchCommits.length} PR(s)...`);
     await mapWithConcurrency(prsToFetchCommits, 6, async (pr) => {
@@ -221,6 +253,7 @@ async function collectRepoData(repoConfig) {
       : null;
 
     const prState = pr.merged_at ? 'merged' : pr.state;
+    const approvers = pr.state === 'open' ? prApproversByNumber.get(pr.number) || [] : null;
     events.push({
       id: `pr-${id}-${pr.number}`,
       type: 'pr',
@@ -236,6 +269,8 @@ async function collectRepoData(repoConfig) {
       title: pr.title || `(PR #${pr.number})`,
       number: pr.number,
       prState,
+      approvers,
+      approvedCount: approvers ? approvers.length : null,
       mergedAt: pr.merged_at || null,
       mergedDate: pr.merged_at ? toKstDate(pr.merged_at) : null,
       url: pr.html_url,
@@ -278,6 +313,22 @@ async function main() {
   }
 
   const members = [...memberMap.values()].sort((a, b) => b.total - a.total);
+  const pendingReviewPrs = allEvents
+    .filter((ev) => ev.type === 'pr' && ev.prState === 'open' && (ev.approvedCount ?? 0) < 2)
+    .map((ev) => ({
+      id: ev.id,
+      repo: ev.repo,
+      repoShort: ev.repoShort,
+      number: ev.number,
+      title: ev.title,
+      author: ev.author,
+      date: ev.date,
+      timeKst: ev.timeKst,
+      timestamp: ev.timestamp,
+      url: ev.url,
+      approvers: ev.approvers || [],
+      approvedCount: ev.approvedCount ?? 0,
+    }));
 
   const output = {
     generatedAt: new Date().toISOString(),
@@ -291,6 +342,7 @@ async function main() {
       url: `https://github.com/${owner}/${repo}`,
     })),
     members,
+    pendingReviewPrs,
     events: allEvents,
   };
 
