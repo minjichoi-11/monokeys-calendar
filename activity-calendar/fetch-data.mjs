@@ -122,7 +122,7 @@ async function collectRepoData(repoConfig) {
   const prCommitsByNumber = new Map();
   const events = [];
 
-  console.log(`[${label}] Fetching commits from branches: ${branches.join(', ')}...`);
+  console.log(`[${label}] Fetching commits from core branches: ${branches.join(', ')}...`);
   for (const branch of branches) {
     const commits = await fetchPaginated(
       `https://api.github.com/repos/${owner}/${repo}/commits?sha=${encodeURIComponent(branch)}`
@@ -130,6 +130,38 @@ async function collectRepoData(repoConfig) {
     for (const c of commits) {
       if (!c?.sha || commitMap.has(c.sha)) continue;
       commitMap.set(c.sha, c);
+    }
+  }
+
+  // Also collect recent commits from ALL feature/fix branches (even before PR/merge)
+  if (TOKEN) {
+    const allBranches = await fetchPaginated(
+      `https://api.github.com/repos/${owner}/${repo}/branches`,
+      3
+    );
+    const coreSet = new Set(branches);
+    const otherBranches = allBranches
+      .map((b) => b?.name)
+      .filter((name) => name && !coreSet.has(name));
+
+    if (otherBranches.length > 0) {
+      console.log(
+        `[${label}] Fetching recent commits from ${otherBranches.length} other branch(es)...`
+      );
+      await mapWithConcurrency(otherBranches, 6, async (branchName) => {
+        try {
+          const commits = await githubFetch(
+            `https://api.github.com/repos/${owner}/${repo}/commits?sha=${encodeURIComponent(branchName)}&per_page=30`
+          );
+          if (!Array.isArray(commits)) return;
+          for (const c of commits) {
+            if (!c?.sha || commitMap.has(c.sha)) continue;
+            commitMap.set(c.sha, c);
+          }
+        } catch (err) {
+          console.warn(`[${label}] Skipped branch ${branchName}: ${err.message}`);
+        }
+      });
     }
   }
 

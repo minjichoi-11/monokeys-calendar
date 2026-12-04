@@ -1282,13 +1282,11 @@ function clearGrowthHover() {
 async function refreshTodayLive() {
   if (state.liveRefreshing || !state.data) return;
   state.liveRefreshing = true;
-  state.liveStatusMsg = 'GitHub에서 오늘 최신 커밋을 확인하는 중...';
+  state.liveStatusMsg = 'GitHub 전체 브랜치에서 오늘 최신 활동을 확인하는 중...';
   renderFunBoard();
 
   try {
     const todayKey = getTodayKst();
-    // Today 00:00:00 KST in ISO (UTC-9h)
-    const sinceIso = new Date(`${todayKey}T00:00:00+09:00`).toISOString();
     const existingIds = new Set(state.data.events.map((ev) => ev.id));
 
     const kstDateFmt = new Intl.DateTimeFormat('en-CA', {
@@ -1304,66 +1302,143 @@ async function refreshTodayLive() {
       hour12: false,
     });
 
-    let addedCount = 0;
-    const branches = ['main', 'develop'];
+    const isBot = (name) => {
+      const lower = (name || '').toLowerCase();
+      return lower.endsWith('[bot]') || lower.includes('copilot') || lower === 'dependabot';
+    };
+
+    let addedCommits = 0;
+    let addedPrs = 0;
+    let addedReviews = 0;
+
+    if (!state.data.reviewApprovalsByDate) {
+      state.data.reviewApprovalsByDate = {};
+    }
 
     for (const repoMeta of state.data.repos) {
-      for (const branch of branches) {
-        const res = await fetch(
-          `https://api.github.com/repos/${repoMeta.fullName}/commits?sha=${branch}&since=${encodeURIComponent(sinceIso)}&per_page=100`,
-          { headers: { Accept: 'application/vnd.github+json' } }
-        );
-        if (!res.ok) {
-          if (res.status === 403) {
-            throw new Error('GitHub API 호출 한도 초과 (잠시 후 다시 시도해 주세요)');
-          }
-          continue;
+      const res = await fetch(
+        `https://api.github.com/repos/${repoMeta.fullName}/events?per_page=100`,
+        { headers: { Accept: 'application/vnd.github+json' } }
+      );
+      if (!res.ok) {
+        if (res.status === 403) {
+          throw new Error('GitHub API 호출 한도 초과 (잠시 후 다시 시도해 주세요)');
         }
-        const commits = await res.json();
-        for (const c of commits) {
-          if (!c?.sha) continue;
-          const id = `commit-${repoMeta.id}-${c.sha.slice(0, 7)}`;
-          if (existingIds.has(id)) continue;
+        continue;
+      }
 
-          const rawLogin = c.author?.login || c.commit?.author?.name || 'unknown';
-          const lower = rawLogin.toLowerCase();
-          if (lower.endsWith('[bot]') || lower.includes('copilot') || lower === 'dependabot') {
-            continue;
+      const repoEvents = await res.json();
+      for (const ge of repoEvents) {
+        if (!ge?.created_at) continue;
+        const evDate = kstDateFmt.format(new Date(ge.created_at));
+        if (evDate !== todayKey) continue;
+
+        const actorLogin = ge.actor?.login || 'unknown';
+        if (isBot(actorLogin)) continue;
+
+        // 1. PushEvent (covers ALL branches including feature/*, fix/* before PR/merge!)
+        if (ge.type === 'PushEvent' && Array.isArray(ge.payload?.commits)) {
+          for (const c of ge.payload.commits) {
+            if (!c?.sha) continue;
+            const id = `commit-${repoMeta.id}-${c.sha.slice(0, 7)}`;
+            if (existingIds.has(id)) continue;
+
+            const rawAuthor = c.author?.name || actorLogin;
+            if (isBot(rawAuthor)) continue;
+
+            const title = (c.message || '').split('\n')[0].trim() || '(메시지 없음)';
+            const isMerge = /^merge\b/i.test(title);
+            const ev = {
+              id,
+              type: 'commit',
+              repo: repoMeta.id,
+              repoLabel: repoMeta.label,
+              repoShort: repoMeta.shortLabel,
+              author: normalizeAuthor(actorLogin !== 'unknown' ? actorLogin : rawAuthor),
+              authorName: rawAuthor,
+              avatar: ge.actor?.avatar_url || null,
+              date: evDate,
+              timeKst: kstTimeFmt.format(new Date(ge.created_at)),
+              timestamp: ge.created_at,
+              title,
+              sha: c.sha.slice(0, 7),
+              url: `https://github.com/${repoMeta.fullName}/commit/${c.sha}`,
+              isMerge,
+              ...classifyTitle(title),
+            };
+            existingIds.add(id);
+            state.data.events.unshift(ev);
+            addedCommits += 1;
           }
-          const ts = c.commit?.author?.date || c.commit?.committer?.date;
-          if (!ts) continue;
-          const title = (c.commit?.message || '').split('\n')[0].trim() || '(메시지 없음)';
-          const ev = {
-            id,
-            type: 'commit',
-            repo: repoMeta.id,
-            repoLabel: repoMeta.label,
-            repoShort: repoMeta.shortLabel,
-            author: normalizeAuthor(rawLogin),
-            authorName: c.commit?.author?.name || rawLogin,
-            avatar: c.author?.avatar_url || null,
-            date: kstDateFmt.format(new Date(ts)),
-            timeKst: kstTimeFmt.format(new Date(ts)),
-            timestamp: ts,
-            title,
-            sha: c.sha.slice(0, 7),
-            url: c.html_url,
-            isMerge: Array.isArray(c.parents) && c.parents.length > 1,
-            ...classifyTitle(title),
-          };
-          existingIds.add(id);
-          state.data.events.unshift(ev);
-          addedCount += 1;
+        }
+
+        // 2. PullRequestEvent (newly opened PR today)
+        if (ge.type === 'PullRequestEvent' && ge.payload?.action === 'opened' && ge.payload?.pull_request) {
+          const pr = ge.payload.pull_request;
+          const id = `pr-${repoMeta.id}-${pr.number}`;
+          if (!existingIds.has(id)) {
+            const title = pr.title || `(PR #${pr.number})`;
+            const ev = {
+              id,
+              type: 'pr',
+              repo: repoMeta.id,
+              repoLabel: repoMeta.label,
+              repoShort: repoMeta.shortLabel,
+              author: normalizeAuthor(pr.user?.login || actorLogin),
+              authorName: pr.user?.login || actorLogin,
+              avatar: pr.user?.avatar_url || ge.actor?.avatar_url || null,
+              date: evDate,
+              timeKst: kstTimeFmt.format(new Date(pr.created_at || ge.created_at)),
+              timestamp: pr.created_at || ge.created_at,
+              title,
+              number: pr.number,
+              prState: pr.merged_at ? 'merged' : pr.state || 'open',
+              mergedAt: pr.merged_at || null,
+              mergedDate: pr.merged_at ? kstDateFmt.format(new Date(pr.merged_at)) : null,
+              url: pr.html_url || `https://github.com/${repoMeta.fullName}/pull/${pr.number}`,
+              commits: null,
+              isMerge: false,
+              ...classifyTitle(title),
+            };
+            existingIds.add(id);
+            state.data.events.unshift(ev);
+            addedPrs += 1;
+          }
+        }
+
+        // 3. PullRequestReviewEvent (PR approval today)
+        if (
+          ge.type === 'PullRequestReviewEvent' &&
+          ge.payload?.review?.state?.toLowerCase() === 'approved'
+        ) {
+          const reviewer = normalizeAuthor(actorLogin);
+          const prAuthor = normalizeAuthor(ge.payload?.pull_request?.user?.login || '');
+          if (reviewer !== prAuthor) {
+            const list = state.data.reviewApprovalsByDate[todayKey] || [];
+            const existing = list.find((item) => normalizeAuthor(item.reviewer) === reviewer);
+            if (!existing) {
+              list.push({ reviewer, count: 1 });
+              addedReviews += 1;
+            }
+            list.sort((a, b) => b.count - a.count);
+            state.data.reviewApprovalsByDate[todayKey] = list;
+          }
         }
       }
     }
 
     state.data.events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
     const nowTime = kstTimeFmt.format(new Date());
-    state.liveStatusMsg =
-      addedCount > 0
-        ? `✨ 방금 새 커밋 ${addedCount}건을 반영했습니다! (${nowTime} 기준)`
-        : `최신 상태입니다. 새로 추가된 커밋이 없습니다. (${nowTime} 기준)`;
+    const totalAdded = addedCommits + addedPrs + addedReviews;
+    if (totalAdded > 0) {
+      const parts = [];
+      if (addedCommits > 0) parts.push(`커밋 ${addedCommits}건`);
+      if (addedPrs > 0) parts.push(`PR ${addedPrs}건`);
+      if (addedReviews > 0) parts.push(`리뷰 승인 ${addedReviews}건`);
+      state.liveStatusMsg = `✨ 방금 ${parts.join(' · ')}을 반영했습니다! (${nowTime} 기준)`;
+    } else {
+      state.liveStatusMsg = `최신 상태입니다. 새로 추가된 활동이 없습니다. (${nowTime} 기준)`;
+    }
   } catch (err) {
     state.liveStatusMsg = `갱신 실패: ${err.message}`;
   } finally {
