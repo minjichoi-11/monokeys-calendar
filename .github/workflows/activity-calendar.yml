@@ -2,8 +2,8 @@ name: Deploy Team Activity Calendar
 
 on:
   schedule:
-    # 매시간 정각(UTC 기준, KST 매시간 정각) 자동 갱신
-    - cron: '0 * * * *'
+    # 30분마다 자동 갱신
+    - cron: '*/30 * * * *'
   workflow_dispatch:
   push:
     branches:

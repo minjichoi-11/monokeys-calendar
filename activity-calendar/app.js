@@ -1279,6 +1279,148 @@ function clearGrowthHover() {
   document.querySelectorAll('#growthSvg .growth-dot').forEach((el) => el.classList.remove('active'));
 }
 
+async function syncLiveOpenPrs() {
+  if (!state.data?.repos) return 0;
+
+  const kstDateFmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const kstTimeFmt = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const isBot = (name) => {
+    const lower = (name || '').toLowerCase();
+    return lower.endsWith('[bot]') || lower.includes('copilot') || lower === 'dependabot';
+  };
+
+  const prevPendingById = new Map(
+    (state.data.pendingReviewPrs || []).map((pr) => [pr.id, pr])
+  );
+  const existingEventIds = new Set(state.data.events.map((ev) => ev.id));
+
+  const nextPending = [];
+  let addedOpenPrs = 0;
+
+  try {
+    const repoResults = await Promise.all(
+      state.data.repos.map(async (repoMeta) => {
+        const res = await fetch(
+          `https://api.github.com/repos/${repoMeta.fullName}/pulls?state=open&per_page=50`,
+          { headers: { Accept: 'application/vnd.github+json' } }
+        );
+        if (!res.ok) return null;
+        const prs = await res.json();
+        return { repoMeta, prs: Array.isArray(prs) ? prs : [] };
+      })
+    );
+
+    // If any repo failed (e.g. rate limit), keep existing pending list safe
+    if (repoResults.some((r) => r === null)) return 0;
+
+    for (const { repoMeta, prs } of repoResults) {
+      for (const pr of prs) {
+        const rawAuthor = pr.user?.login || 'unknown';
+        if (isBot(rawAuthor)) continue;
+        const author = normalizeAuthor(rawAuthor);
+        const id = `pr-${repoMeta.id}-${pr.number}`;
+        const ts = pr.created_at || new Date().toISOString();
+        const dateKey = kstDateFmt.format(new Date(ts));
+        const timeKst = kstTimeFmt.format(new Date(ts));
+        const title = pr.title || `(PR #${pr.number})`;
+
+        // Keep approval info from data.json if known, otherwise check reviews live for brand-new PRs
+        let approvers = [];
+        if (prevPendingById.has(id)) {
+          approvers = prevPendingById.get(id).approvers || [];
+        } else {
+          try {
+            const revRes = await fetch(
+              `https://api.github.com/repos/${repoMeta.fullName}/pulls/${pr.number}/reviews?per_page=50`,
+              { headers: { Accept: 'application/vnd.github+json' } }
+            );
+            if (revRes.ok) {
+              const reviews = await revRes.json();
+              const latestState = new Map();
+              for (const r of reviews) {
+                const rLogin = r.user?.login || '';
+                if (!rLogin || isBot(rLogin)) continue;
+                const reviewer = normalizeAuthor(rLogin);
+                if (reviewer === author) continue;
+                if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
+                  latestState.set(reviewer, r.state);
+                }
+              }
+              approvers = [...latestState.entries()]
+                .filter(([, st]) => st === 'APPROVED')
+                .map(([reviewer]) => reviewer);
+            }
+          } catch {}
+        }
+
+        if (approvers.length < 2) {
+          nextPending.push({
+            id,
+            repo: repoMeta.id,
+            repoShort: repoMeta.shortLabel,
+            number: pr.number,
+            title,
+            author,
+            date: dateKey,
+            timeKst,
+            timestamp: ts,
+            url: pr.html_url,
+            approvers,
+            approvedCount: approvers.length,
+          });
+        }
+
+        if (!existingEventIds.has(id)) {
+          state.data.events.unshift({
+            id,
+            type: 'pr',
+            repo: repoMeta.id,
+            repoLabel: repoMeta.label,
+            repoShort: repoMeta.shortLabel,
+            author,
+            authorName: rawAuthor,
+            avatar: pr.user?.avatar_url || null,
+            date: dateKey,
+            timeKst,
+            timestamp: ts,
+            title,
+            number: pr.number,
+            prState: 'open',
+            approvers,
+            approvedCount: approvers.length,
+            mergedAt: null,
+            mergedDate: null,
+            url: pr.html_url,
+            commits: null,
+            isMerge: false,
+            ...classifyTitle(title),
+          });
+          existingEventIds.add(id);
+          addedOpenPrs += 1;
+        }
+      }
+    }
+
+    nextPending.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    state.data.pendingReviewPrs = nextPending;
+    state.data.events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    renderAll();
+    return addedOpenPrs;
+  } catch {
+    return 0;
+  }
+}
+
 async function refreshTodayLive() {
   if (state.liveRefreshing || !state.data) return;
   state.liveRefreshing = true;
@@ -1426,6 +1568,8 @@ async function refreshTodayLive() {
         }
       }
     }
+
+    addedPrs += await syncLiveOpenPrs();
 
     state.data.events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
     const nowTime = kstTimeFmt.format(new Date());
@@ -1727,6 +1871,9 @@ async function init() {
     // Open on the most recent activity date so the calendar immediately shows data
     const latest = state.data.events[0]?.date || getTodayKst();
     jumpToDate(latest);
+
+    // Immediately sync live Open PRs in background so newly opened PRs appear right away
+    syncLiveOpenPrs();
   } catch (err) {
     document.getElementById('updatedAt').textContent = '데이터를 불러오지 못했습니다.';
     document.getElementById('detailList').innerHTML = `
