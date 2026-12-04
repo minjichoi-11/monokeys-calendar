@@ -1316,16 +1316,16 @@ async function syncLiveOpenPrs() {
   const prevPendingById = new Map(
     (state.data.pendingReviewPrs || []).map((pr) => [pr.id, pr])
   );
-  const existingEventIds = new Set(state.data.events.map((ev) => ev.id));
+  const existingEventById = new Map(state.data.events.map((ev) => [ev.id, ev]));
 
   const nextPending = [];
-  let addedOpenPrs = 0;
+  let addedPrs = 0;
 
   try {
     const repoResults = await Promise.all(
       state.data.repos.map(async (repoMeta) => {
         const res = await fetch(
-          `https://api.github.com/repos/${repoMeta.fullName}/pulls?state=open&per_page=50`,
+          `https://api.github.com/repos/${repoMeta.fullName}/pulls?state=all&sort=updated&direction=desc&per_page=20`,
           { headers: { Accept: 'application/vnd.github+json' } }
         );
         if (!res.ok) return null;
@@ -1334,7 +1334,7 @@ async function syncLiveOpenPrs() {
       })
     );
 
-    // If any repo failed (e.g. rate limit), keep existing pending list safe
+    // If any repo failed (e.g. rate limit), keep existing data safe
     if (repoResults.some((r) => r === null)) return 0;
 
     for (const { repoMeta, prs } of repoResults) {
@@ -1347,59 +1347,78 @@ async function syncLiveOpenPrs() {
         const dateKey = kstDateFmt.format(new Date(ts));
         const timeKst = kstTimeFmt.format(new Date(ts));
         const title = pr.title || `(PR #${pr.number})`;
+        const prState = pr.merged_at ? 'merged' : pr.state;
+        const mergedAt = pr.merged_at || null;
+        const mergedDate = mergedAt ? kstDateFmt.format(new Date(mergedAt)) : null;
 
-        // Always check live reviews for open PRs so recent approvals & comments appear immediately
         let approvers = prevPendingById.get(id)?.approvers || [];
         let commenters = prevPendingById.get(id)?.commenters || [];
-        try {
-          const revRes = await fetch(
-            `https://api.github.com/repos/${repoMeta.fullName}/pulls/${pr.number}/reviews?per_page=50`,
-            { headers: { Accept: 'application/vnd.github+json' } }
-          );
-          if (revRes.ok) {
-            const reviews = await revRes.json();
-            const latestState = new Map();
-            const commenterSet = new Set();
-            for (const r of reviews) {
-              const rLogin = r.user?.login || '';
-              if (!rLogin || isBot(rLogin)) continue;
-              const reviewer = normalizeAuthor(rLogin);
-              if (reviewer === author) continue;
-              if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
-                latestState.set(reviewer, r.state);
-              }
-              if (r.state === 'COMMENTED' || r.state === 'CHANGES_REQUESTED') {
-                commenterSet.add(reviewer);
-              }
-            }
-            approvers = [...latestState.entries()]
-              .filter(([, st]) => st === 'APPROVED')
-              .map(([reviewer]) => reviewer);
-            const approverSet = new Set(approvers);
-            commenters = [...commenterSet].filter((c) => !approverSet.has(c));
-          }
-        } catch {}
 
-        if (approvers.length < 2) {
-          nextPending.push({
-            id,
-            repo: repoMeta.id,
-            repoShort: repoMeta.shortLabel,
-            number: pr.number,
-            title,
-            author,
-            date: dateKey,
-            timeKst,
-            timestamp: ts,
-            url: pr.html_url,
-            approvers,
-            commenters,
-            approvedCount: approvers.length,
-          });
+        if (pr.state === 'open') {
+          // Always check live reviews for open PRs so recent approvals & comments appear immediately
+          try {
+            const revRes = await fetch(
+              `https://api.github.com/repos/${repoMeta.fullName}/pulls/${pr.number}/reviews?per_page=50`,
+              { headers: { Accept: 'application/vnd.github+json' } }
+            );
+            if (revRes.ok) {
+              const reviews = await revRes.json();
+              const latestState = new Map();
+              const commenterSet = new Set();
+              for (const r of reviews) {
+                const rLogin = r.user?.login || '';
+                if (!rLogin || isBot(rLogin)) continue;
+                const reviewer = normalizeAuthor(rLogin);
+                if (reviewer === author) continue;
+                if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
+                  latestState.set(reviewer, r.state);
+                }
+                if (r.state === 'COMMENTED' || r.state === 'CHANGES_REQUESTED') {
+                  commenterSet.add(reviewer);
+                }
+              }
+              approvers = [...latestState.entries()]
+                .filter(([, st]) => st === 'APPROVED')
+                .map(([reviewer]) => reviewer);
+              const approverSet = new Set(approvers);
+              commenters = [...commenterSet].filter((c) => !approverSet.has(c));
+            }
+          } catch {}
+
+          if (approvers.length < 2) {
+            nextPending.push({
+              id,
+              repo: repoMeta.id,
+              repoShort: repoMeta.shortLabel,
+              number: pr.number,
+              title,
+              author,
+              date: dateKey,
+              timeKst,
+              timestamp: ts,
+              url: pr.html_url,
+              approvers,
+              commenters,
+              approvedCount: approvers.length,
+            });
+          }
         }
 
-        if (!existingEventIds.has(id)) {
-          state.data.events.unshift({
+        const existingEv = existingEventById.get(id);
+        if (existingEv) {
+          // Update state/mergedAt/title in case an open PR was just merged or closed
+          existingEv.title = title;
+          existingEv.prState = prState;
+          existingEv.mergedAt = mergedAt;
+          existingEv.mergedDate = mergedDate;
+          Object.assign(existingEv, classifyTitle(title));
+          if (pr.state === 'open') {
+            existingEv.approvers = approvers;
+            existingEv.commenters = commenters;
+            existingEv.approvedCount = approvers.length;
+          }
+        } else {
+          const newEv = {
             id,
             type: 'pr',
             repo: repoMeta.id,
@@ -1413,18 +1432,20 @@ async function syncLiveOpenPrs() {
             timestamp: ts,
             title,
             number: pr.number,
-            prState: 'open',
-            approvers,
-            approvedCount: approvers.length,
-            mergedAt: null,
-            mergedDate: null,
+            prState,
+            approvers: pr.state === 'open' ? approvers : null,
+            commenters: pr.state === 'open' ? commenters : null,
+            approvedCount: pr.state === 'open' ? approvers.length : null,
+            mergedAt,
+            mergedDate,
             url: pr.html_url,
             commits: null,
             isMerge: false,
             ...classifyTitle(title),
-          });
-          existingEventIds.add(id);
-          addedOpenPrs += 1;
+          };
+          state.data.events.unshift(newEv);
+          existingEventById.set(id, newEv);
+          addedPrs += 1;
         }
       }
     }
@@ -1433,7 +1454,7 @@ async function syncLiveOpenPrs() {
     state.data.pendingReviewPrs = nextPending;
     state.data.events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
     renderAll();
-    return addedOpenPrs;
+    return addedPrs;
   } catch {
     return 0;
   }
