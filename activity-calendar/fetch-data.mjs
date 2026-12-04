@@ -181,6 +181,7 @@ async function collectRepoData(repoConfig) {
     : openPrs;
 
   const prApproversByNumber = new Map();
+  const prCommentersByNumber = new Map();
   const recentApprovalCounts = new Map();
   // Map of KST date -> Map(reviewer -> unique PR approval count on that date)
   const approvalsByDate = new Map();
@@ -195,6 +196,7 @@ async function collectRepoData(repoConfig) {
         );
         const prAuthor = normalizeAuthor(pr.user?.login || 'unknown', pr.user?.login);
         const latestStateByReviewer = new Map();
+        const commenterSet = new Set();
         const approvedInWindow = new Set();
         const approvedDatesByReviewer = new Map();
 
@@ -205,6 +207,9 @@ async function collectRepoData(repoConfig) {
           if (reviewer === prAuthor) continue;
           if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
             latestStateByReviewer.set(reviewer, r.state);
+          }
+          if (r.state === 'COMMENTED' || r.state === 'CHANGES_REQUESTED') {
+            commenterSet.add(reviewer);
           }
           if (
             r.state === 'APPROVED' &&
@@ -224,7 +229,10 @@ async function collectRepoData(repoConfig) {
           const approvers = [...latestStateByReviewer.entries()]
             .filter(([, st]) => st === 'APPROVED')
             .map(([reviewer]) => reviewer);
+          const approverSet = new Set(approvers);
+          const commenters = [...commenterSet].filter((c) => !approverSet.has(c));
           prApproversByNumber.set(pr.number, approvers);
+          prCommentersByNumber.set(pr.number, commenters);
         }
 
         for (const reviewer of approvedInWindow) {
@@ -328,6 +336,7 @@ async function collectRepoData(repoConfig) {
 
     const prState = pr.merged_at ? 'merged' : pr.state;
     const approvers = pr.state === 'open' ? prApproversByNumber.get(pr.number) || [] : null;
+    const commenters = pr.state === 'open' ? prCommentersByNumber.get(pr.number) || [] : null;
     events.push({
       id: `pr-${id}-${pr.number}`,
       type: 'pr',
@@ -344,6 +353,7 @@ async function collectRepoData(repoConfig) {
       number: pr.number,
       prState,
       approvers,
+      commenters,
       approvedCount: approvers ? approvers.length : null,
       mergedAt: pr.merged_at || null,
       mergedDate: pr.merged_at ? toKstDate(pr.merged_at) : null,
@@ -417,6 +427,7 @@ async function main() {
       timestamp: ev.timestamp,
       url: ev.url,
       approvers: ev.approvers || [],
+      commenters: ev.commenters || [],
       approvedCount: ev.approvedCount ?? 0,
     }));
 

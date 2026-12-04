@@ -776,11 +776,24 @@ function renderReviewBanner() {
       const approvers = Array.isArray(pr.approvers)
         ? pr.approvers.map((name) => normalizeAuthor(name))
         : [];
-      const approvalText =
-        approvers.length > 0
-          ? `✓ ${approvers.map(escapeHtml).join(', ')} 승인`
-          : '승인 대기 중';
+      const commenters = Array.isArray(pr.commenters)
+        ? pr.commenters.map((name) => normalizeAuthor(name))
+        : [];
       const author = normalizeAuthor(pr.author);
+      const remaining = Math.max(0, 2 - approvedCount);
+
+      const chipParts = [];
+      for (const name of approvers) {
+        chipParts.push(`<span class="approver-chip">✓ ${escapeHtml(name)} 승인</span>`);
+      }
+      for (const name of commenters) {
+        chipParts.push(`<span class="commenter-chip">💬 ${escapeHtml(name)} 코멘트</span>`);
+      }
+      if (approvers.length === 0 && commenters.length === 0) {
+        chipParts.push(`<span class="waiting-chip">아직 승인 없음 · ${remaining}명 필요</span>`);
+      } else if (remaining > 0) {
+        chipParts.push(`<span class="waiting-chip">${remaining}명 더 필요</span>`);
+      }
 
       return `
         <a class="review-pr-card" href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer">
@@ -789,9 +802,10 @@ function renderReviewBanner() {
               <span class="badge ${repoBadge}">${escapeHtml(pr.repoShort)}</span>
               <span class="badge ${approvalBadgeClass}">승인 ${approvedCount}/2</span>
               <span class="badge-sha">#${pr.number}</span>
+              <span class="review-author-meta">· 작성자 ${escapeHtml(author)}</span>
             </div>
             <div class="review-pr-title" title="${escapeHtml(pr.title)}">${escapeHtml(pr.title)}</div>
-            <div class="review-pr-sub">작성자 ${escapeHtml(author)} · ${approvalText}</div>
+            <div class="review-chips-row">${chipParts.join('')}</div>
           </div>
           <span class="review-pr-link">리뷰 ↗</span>
         </a>
@@ -1334,34 +1348,37 @@ async function syncLiveOpenPrs() {
         const timeKst = kstTimeFmt.format(new Date(ts));
         const title = pr.title || `(PR #${pr.number})`;
 
-        // Keep approval info from data.json if known, otherwise check reviews live for brand-new PRs
-        let approvers = [];
-        if (prevPendingById.has(id)) {
-          approvers = prevPendingById.get(id).approvers || [];
-        } else {
-          try {
-            const revRes = await fetch(
-              `https://api.github.com/repos/${repoMeta.fullName}/pulls/${pr.number}/reviews?per_page=50`,
-              { headers: { Accept: 'application/vnd.github+json' } }
-            );
-            if (revRes.ok) {
-              const reviews = await revRes.json();
-              const latestState = new Map();
-              for (const r of reviews) {
-                const rLogin = r.user?.login || '';
-                if (!rLogin || isBot(rLogin)) continue;
-                const reviewer = normalizeAuthor(rLogin);
-                if (reviewer === author) continue;
-                if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
-                  latestState.set(reviewer, r.state);
-                }
+        // Always check live reviews for open PRs so recent approvals & comments appear immediately
+        let approvers = prevPendingById.get(id)?.approvers || [];
+        let commenters = prevPendingById.get(id)?.commenters || [];
+        try {
+          const revRes = await fetch(
+            `https://api.github.com/repos/${repoMeta.fullName}/pulls/${pr.number}/reviews?per_page=50`,
+            { headers: { Accept: 'application/vnd.github+json' } }
+          );
+          if (revRes.ok) {
+            const reviews = await revRes.json();
+            const latestState = new Map();
+            const commenterSet = new Set();
+            for (const r of reviews) {
+              const rLogin = r.user?.login || '';
+              if (!rLogin || isBot(rLogin)) continue;
+              const reviewer = normalizeAuthor(rLogin);
+              if (reviewer === author) continue;
+              if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED' || r.state === 'DISMISSED') {
+                latestState.set(reviewer, r.state);
               }
-              approvers = [...latestState.entries()]
-                .filter(([, st]) => st === 'APPROVED')
-                .map(([reviewer]) => reviewer);
+              if (r.state === 'COMMENTED' || r.state === 'CHANGES_REQUESTED') {
+                commenterSet.add(reviewer);
+              }
             }
-          } catch {}
-        }
+            approvers = [...latestState.entries()]
+              .filter(([, st]) => st === 'APPROVED')
+              .map(([reviewer]) => reviewer);
+            const approverSet = new Set(approvers);
+            commenters = [...commenterSet].filter((c) => !approverSet.has(c));
+          }
+        } catch {}
 
         if (approvers.length < 2) {
           nextPending.push({
@@ -1376,6 +1393,7 @@ async function syncLiveOpenPrs() {
             timestamp: ts,
             url: pr.html_url,
             approvers,
+            commenters,
             approvedCount: approvers.length,
           });
         }
