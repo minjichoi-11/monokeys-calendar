@@ -12,13 +12,13 @@ const MEMBER_COLORS = [
 ];
 
 const CATEGORIES = [
-  { id: 'feat', label: '기능', short: '기능', color: '#2563eb', bg: '#eff6ff' },
-  { id: 'fix', label: '버그수정', short: '수정', color: '#dc2626', bg: '#fef2f2' },
-  { id: 'refactor', label: '리팩토링', short: '리팩', color: '#7c3aed', bg: '#f5f3ff' },
-  { id: 'style', label: '스타일/UI', short: 'UI', color: '#db2777', bg: '#fdf2f8' },
-  { id: 'docs', label: '문서', short: '문서', color: '#0284c7', bg: '#f0f9ff' },
-  { id: 'chore', label: '설정/성능/테스트', short: '설정', color: '#d97706', bg: '#fffbeb' },
-  { id: 'etc', label: '기타', short: '기타', color: '#4b5563', bg: '#f3f4f6' },
+  { id: 'feat', label: '기능', short: '기능', color: '#2563eb', darkColor: '#93c5fd', bg: '#eff6ff' },
+  { id: 'fix', label: '버그수정', short: '수정', color: '#dc2626', darkColor: '#fca5a5', bg: '#fef2f2' },
+  { id: 'refactor', label: '리팩토링', short: '리팩', color: '#7c3aed', darkColor: '#c4b5fd', bg: '#f5f3ff' },
+  { id: 'style', label: '스타일/UI', short: 'UI', color: '#db2777', darkColor: '#f9a8d4', bg: '#fdf2f8' },
+  { id: 'docs', label: '문서', short: '문서', color: '#0284c7', darkColor: '#7dd3fc', bg: '#f0f9ff' },
+  { id: 'chore', label: '설정/성능/테스트', short: '설정', color: '#b45309', darkColor: '#fcd34d', bg: '#fffbeb' },
+  { id: 'etc', label: '기타', short: '기타', color: '#4b5563', darkColor: '#9ca3af', bg: '#f3f4f6' },
 ];
 
 const CATEGORY_MAP = new Map(CATEGORIES.map((c) => [c.id, c]));
@@ -532,7 +532,7 @@ function renderPrDrawerContent(pr) {
           return `
             <a class="pr-commit-item" href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer">
               <div class="pr-commit-top">
-                <span class="badge-cat" style="background:${cat.bg};color:${cat.color}">${escapeHtml(cat.short)}</span>
+                <span class="badge-cat" style="--cat-light:${cat.color};--cat-dark:${cat.darkColor}"><span class="badge-cat-dot"></span>${escapeHtml(cat.short)}</span>
                 <span class="badge-sha">${escapeHtml(c.sha)}</span>
               </div>
               <div class="pr-commit-title">${escapeHtml(c.title)}</div>
@@ -675,7 +675,7 @@ function renderDetail(eventsByDate) {
             <button type="button" class="pr-toggle-btn" data-pr-id="${escapeHtml(pr.id)}" aria-expanded="${isExpanded}">
               <div class="event-meta">
                 <span class="badge ${repoBadge}">${escapeHtml(pr.repoShort)}</span>
-                <span class="badge-cat" style="background:${cat.bg};color:${cat.color}">${escapeHtml(cat.label)}</span>
+                <span class="badge-cat" style="--cat-light:${cat.color};--cat-dark:${cat.darkColor}"><span class="badge-cat-dot"></span>${escapeHtml(cat.label)}</span>
                 ${stateBadge}
                 <span class="badge-sha">#${pr.number}</span>
                 <span class="pr-chevron">▸</span>
@@ -715,7 +715,7 @@ function renderDetail(eventsByDate) {
           <a class="event-card" href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer">
             <div class="event-meta">
               <span class="badge ${repoBadge}">${escapeHtml(c.repoShort)}</span>
-              <span class="badge-cat" style="background:${cat.bg};color:${cat.color}">${escapeHtml(cat.label)}</span>
+              <span class="badge-cat" style="--cat-light:${cat.color};--cat-dark:${cat.darkColor}"><span class="badge-cat-dot"></span>${escapeHtml(cat.label)}</span>
               <span class="badge-sha">${escapeHtml(c.sha)}</span>
               ${c.isMerge ? '<span class="badge badge-closed">Merge</span>' : ''}
             </div>
